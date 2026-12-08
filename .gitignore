@@ -1,0 +1,15 @@
+node_modules/
+.next/
+out/
+build/
+.env
+.env.local
+.env*.local
+.eval-cache/
+# Real broker exports used for local parser checks must never be committed.
+fixtures/
+*.tsbuildinfo
+.vercel/
+*.log
+.DS_Store
+coverage/

@@ -1,0 +1,90 @@
+import type { RetrievedChunk } from "./retrieval";
+
+/**
+ * Citation verifier.
+ *
+ * A bullet survives only if its quote is a literal substring of the chunk it
+ * claims to come from (after whitespace/typography normalisation). Page numbers
+ * are taken from the source chunk, never from the model, so a wrong page in the
+ * completion is corrected — and counted as a page mismatch for the eval.
+ */
+
+export function normalize(s: string): string {
+  return s
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u201b]/g, "'")
+    .replace(/[\u201c\u201d\u201f]/g, '"')
+    .replace(/[\u2010-\u2015]/g, "-")
+    .replace(/\u00a0/g, " ")
+    .replace(/\u200b|\u200c|\u200d|\ufeff/g, "")
+    .replace(/-\s+/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export const MIN_QUOTE_CHARS = 40;
+export const MAX_QUOTE_CHARS = 600;
+
+export interface VerifiedQuote {
+  quote: string;
+  page: number;
+  chunkId: number;
+  /** Page the model claimed. */
+  claimedPage: number;
+  pageMatched: boolean;
+  sourceTitle: string;
+  sourceUrl: string;
+  excerptId: string;
+}
+
+export type VerifyResult =
+  | { ok: true; value: VerifiedQuote }
+  | { ok: false; reason: "too_short" | "too_long" | "ellipsis" | "not_found" };
+
+export function verifyQuote(
+  quote: string,
+  claimedPage: number,
+  chunks: Array<RetrievedChunk & { excerptId: string }>,
+): VerifyResult {
+  const raw = quote.trim().replace(/^["'“”]+|["'“”]+$/g, "");
+  if (raw.length < MIN_QUOTE_CHARS) return { ok: false, reason: "too_short" };
+  if (raw.length > MAX_QUOTE_CHARS) return { ok: false, reason: "too_long" };
+  // An ellipsis means the model joined two passages; that is not verbatim.
+  if (/\.\.\.|…/.test(raw)) return { ok: false, reason: "ellipsis" };
+
+  const needle = normalize(raw);
+  if (needle.length < MIN_QUOTE_CHARS * 0.6) return { ok: false, reason: "too_short" };
+
+  for (const chunk of chunks) {
+    if (normalize(chunk.content).includes(needle)) {
+      return {
+        ok: true,
+        value: {
+          quote: raw,
+          page: chunk.page,
+          chunkId: chunk.chunkId,
+          claimedPage,
+          pageMatched: claimedPage === chunk.page,
+          sourceTitle: chunk.title,
+          sourceUrl: chunk.sourceUrl,
+          excerptId: chunk.excerptId,
+        },
+      };
+    }
+  }
+  return { ok: false, reason: "not_found" };
+}
+
+export function buildExcerpts(chunks: RetrievedChunk[]): string {
+  return chunks
+    .map(
+      (c, i) =>
+        `[E${i + 1}] ${c.ticker} | page ${c.page} | ${c.title}\n"""\n${c.content}\n"""`,
+    )
+    .join("\n\n");
+}
+
+export function withExcerptIds(chunks: RetrievedChunk[]): Array<RetrievedChunk & { excerptId: string }> {
+  return chunks.map((c, i) => ({ ...c, excerptId: `E${i + 1}` }));
+}

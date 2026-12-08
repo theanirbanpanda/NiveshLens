@@ -1,0 +1,34 @@
+[
+  {
+    "ticker": "ASIANPAINT",
+    "company": "Asian Paints Limited",
+    "quarter": "Q2 FY27",
+    "title": "Asian Paints Q2 & H1 FY27 Investor Conference Transcript",
+    "sourceUrl": "https://nsearchives.nseindia.com/corporate/ASIANPAINT_03112026182217_Stock_exchange_intimation_Transcript_Q2FY26.pdf",
+    "file": "ASIANPAINT_Q2FY27.pdf"
+  },
+  {
+    "ticker": "ATHERENERG",
+    "company": "Ather Energy Limited",
+    "quarter": "Q2 FY27",
+    "title": "Ather Energy Q2 FY27 Results Conference Call Transcript",
+    "sourceUrl": "https://nsearchives.nseindia.com/corporate/ATHERENERGY_30102026150952_EarningscallQ2FY26signed.pdf",
+    "file": "ATHERENERG_Q2FY27.pdf"
+  },
+  {
+    "ticker": "PINELABS",
+    "company": "Pine Labs Limited",
+    "quarter": "Q2 FY27",
+    "title": "Pine Labs Q2 FY27 Earnings Call Transcript",
+    "sourceUrl": "https://nsearchives.nseindia.com/corporate/PINELABS%5F04112026152112%5FEarningsCallTranscript.pdf",
+    "file": "PINELABS_Q2FY27.pdf"
+  },
+  {
+    "ticker": "ESDS",
+    "company": "ESDS Software Solution Limited",
+    "quarter": "Q2 FY27",
+    "title": "ESDS Q2 FY27 Earnings Conference Call Transcript",
+    "sourceUrl": "https://nsearchives.nseindia.com/corporate/ESDS_06112026224717_ESDS_Transcript_Inv_meet_06112026.pdf",
+    "file": "ESDS_Q2FY27.pdf"
+  }
+]
