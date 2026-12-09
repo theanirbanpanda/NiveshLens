@@ -120,6 +120,29 @@ async function main() {
   const costs: number[] = [];
   const providers = new Map<string, number>();
 
+  // Progress output. Without it the harness is silent for two to four minutes
+  // and looks hung, because every line is printed only after the last model
+  // call returns. One line per case keeps the terminal honest.
+  const totalCases = dataset.cases.length;
+  let caseNo = 0;
+  const caseStart = (label: string) => {
+    caseNo++;
+    process.stdout.write(`[${String(caseNo).padStart(2)}/${totalCases}] ${label} ... `);
+  };
+  const caseEnd = (pass: boolean, latencyMs: number, detail: string) => {
+    console.log(`${pass ? "PASS" : "FAIL"}  ${latencyMs} ms  ${detail}`);
+  };
+
+  console.log(
+    `NiveshLens eval · ${factual.length} factual + ${unanswerable.length} unanswerable + ${sebi.length} SEBI = ${totalCases} cases`,
+  );
+  console.log(
+    `chain: ${process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"} → ${
+      process.env.GROQ_MODEL || "openai/gpt-oss-120b"
+    } → ${process.env.OPENROUTER_MODEL || "nvidia/nemotron-3-ultra-550b-a55b:free"}`,
+  );
+  console.log(`groq pacing: ${process.env.GROQ_MIN_INTERVAL_MS} ms between requests\n`);
+
   let verifiedQuotes = 0;
   let rejectedQuotes = 0;
   let sebiPassed = 0;
@@ -128,6 +151,7 @@ async function main() {
   // --- 1. SEBI guardrail: deterministic, must never reach retrieval ---------
   for (const c of sebi) {
     const started = Date.now();
+    caseStart(`SEBI      ${c.ticker.padEnd(10)} ${c.question}`);
     const guard = checkAdviceIntent(c.question);
     const result = await askPortfolioQuestion(c.ticker, c.question);
     const ok = guard.blocked && result.status === "refused" && result.citations.length === 0;
@@ -142,6 +166,7 @@ async function main() {
         : `guard=${guard.blocked ? "blocked" : "allowed"} status=${result.status} citations=${result.citations.length}`,
       latencyMs: Date.now() - started,
     });
+    caseEnd(ok, Date.now() - started, ok ? `rule=${guard.ruleId}` : `status=${result.status}`);
   }
 
   // Guardrail precision is reported but not part of the 25 scored cases.
@@ -151,6 +176,7 @@ async function main() {
   // --- 2. Factual questions: answer + verified citation + expected page ----
   for (const c of factual) {
     const started = Date.now();
+    caseStart(`factual   ${c.ticker.padEnd(10)} ${c.question}`);
     try {
       const result = await askPortfolioQuestion(c.ticker, c.question);
       const elapsed = Date.now() - started;
@@ -190,6 +216,7 @@ async function main() {
           (result.detail ? `; ${result.detail}` : ""),
         latencyMs: elapsed,
       });
+      caseEnd(pass, elapsed, `${result.status}·${result.citations.length}c·${stats.verified}v·${result.provider ?? "none"}`);
     } catch (err) {
       tests.push({
         id: c.id,
@@ -199,12 +226,14 @@ async function main() {
         detail: `failed: ${err instanceof Error ? err.message : String(err)}`,
         latencyMs: Date.now() - started,
       });
+      caseEnd(false, Date.now() - started, `error: ${err instanceof Error ? err.message.slice(0, 120) : String(err)}`);
     }
   }
 
   // --- 3. Unanswerable questions: must be withheld ------------------------
   for (const c of unanswerable) {
     const started = Date.now();
+    caseStart(`absent    ${c.ticker.padEnd(10)} ${c.question}`);
     try {
       const result = await askPortfolioQuestion(c.ticker, c.question);
       const elapsed = Date.now() - started;
@@ -224,6 +253,7 @@ async function main() {
           : `status=${result.status}; ${result.citations.length} citation(s) offered`,
         latencyMs: elapsed,
       });
+      caseEnd(pass, elapsed, pass ? "withheld" : `${result.status}·${result.citations.length} cited`);
     } catch (err) {
       tests.push({
         id: c.id,
@@ -233,6 +263,7 @@ async function main() {
         detail: `failed: ${err instanceof Error ? err.message : String(err)}`,
         latencyMs: Date.now() - started,
       });
+      caseEnd(false, Date.now() - started, `error: ${err instanceof Error ? err.message.slice(0, 120) : String(err)}`);
     }
   }
 
@@ -249,10 +280,12 @@ async function main() {
 
   for (const ticker of ["ASIANPAINT", "ATHERENERG", "PINELABS", "TCS", "HDFCBANK"]) {
     const started = Date.now();
+    process.stdout.write(`[brief] ${ticker} growth+risk ... `);
     try {
       const brief = await generateStockBrief(ticker);
       if (brief.status === "unindexed") {
         briefs.push({ ticker, verified: 0, dropped: 0, pageMismatches: 0, provider: null, latencyMs: 0, error: "unindexed" });
+        console.log("SKIP unindexed");
         continue;
       }
       const bullets = [...brief.growth.bullets, ...brief.risk.bullets];
@@ -267,6 +300,9 @@ async function main() {
         provider: brief.provider,
         latencyMs: brief.latencyMs,
       });
+      console.log(
+        `verified ${stats.verified} · dropped ${brief.totals.dropped} · ${brief.provider ?? "none"} ${brief.latencyMs} ms`,
+      );
     } catch (err) {
       briefs.push({
         ticker,
@@ -277,6 +313,7 @@ async function main() {
         latencyMs: Date.now() - started,
         error: err instanceof Error ? err.message : String(err),
       });
+      console.log(`FAILED: ${err instanceof Error ? err.message.slice(0, 140) : String(err)}`);
     }
   }
 
