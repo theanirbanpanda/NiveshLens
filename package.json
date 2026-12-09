@@ -9,15 +9,20 @@
     "typecheck": "tsc --noEmit",
     "eval": "tsx scripts/eval.ts",
     "check:parser": "tsx scripts/check-parser.ts",
-    "ingest": "tsx scripts/ingest.ts"
+    "ingest": "tsx scripts/ingest.ts",
+    "verify:phase1": "tsx scripts/test-phase1.ts"
   },
   "dependencies": {
+    "@google/generative-ai": "^0.24.1",
+    "@supabase/supabase-js": "^2.120.0",
+    "dotenv": "^18.0.10",
     "next": "latest",
+    "openai": "^7.71.0",
+    "pg": "^8.13.1",
     "react": "latest",
     "react-dom": "latest",
     "xlsx": "^0.18.5",
-    "zod": "^3.24.1",
-    "pg": "^8.13.1"
+    "zod": "^3.24.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "latest",

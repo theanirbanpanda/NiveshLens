@@ -24,11 +24,19 @@
     "file": "PINELABS_Q2FY27.pdf"
   },
   {
-    "ticker": "ESDS",
-    "company": "ESDS Software Solution Limited",
+    "ticker": "TCS",
+    "company": "Tata Consultancy Services Limited",
     "quarter": "Q2 FY27",
-    "title": "ESDS Q2 FY27 Earnings Conference Call Transcript",
-    "sourceUrl": "https://nsearchives.nseindia.com/corporate/ESDS_06112026224717_ESDS_Transcript_Inv_meet_06112026.pdf",
-    "file": "ESDS_Q2FY27.pdf"
+    "title": "TCS Q2 FY27 Earnings Conference Call Transcript",
+    "sourceUrl": "https://nsearchives.nseindia.com/corporate/TCS_CORPCS_14102026155941_SEInt14102026_signed.pdf",
+    "file": "TCS_Q2FY27.pdf"
+  },
+  {
+    "ticker": "HDFCBANK",
+    "company": "HDFC Bank Limited",
+    "quarter": "Q2 FY27",
+    "title": "HDFC Bank Q2 FY27 Earnings Conference Call Transcript",
+    "sourceUrl": "https://nsearchives.nseindia.com/corporate/HDFCBANK_23102026224657_SEintimationTranscriptofearningscall17oct2026.pdf",
+    "file": "HDFCBANK_Q2FY27.pdf"
   }
 ]

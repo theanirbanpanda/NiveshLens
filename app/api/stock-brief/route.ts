@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { generateStockBrief } from "@/lib/brief";
+import { generateStockBrief } from "@/lib/agents";
 import { AllProvidersFailed } from "@/lib/llm";
 
 export const runtime = "nodejs";
@@ -21,27 +21,35 @@ export async function POST(request: Request) {
 
   try {
     const brief = await generateStockBrief(ticker);
-    return NextResponse.json(brief);
-  } catch (err) {
-    if (err instanceof Error && err.message === `NOT_INDEXED:${ticker}`) {
+    if (brief.status === "unindexed") {
       return NextResponse.json(
         {
           error: "NOT_INDEXED",
-          message: `No earnings-call transcript is indexed for ${ticker}. NiveshLens will not write a brief from general knowledge, so none is shown.`,
+          reason: brief.reason,
+          message:
+            brief.reason === "etf"
+              ? `${ticker} is an ETF and has no earnings call, so no brief is generated.`
+              : `No earnings-call transcript is indexed for ${ticker}. NiveshLens will not write a brief from general knowledge, so none is shown.`,
         },
         { status: 404 },
       );
     }
+    return NextResponse.json(brief);
+  } catch (err) {
     if (err instanceof AllProvidersFailed) {
       return NextResponse.json(
         {
           error: "PROVIDERS_UNAVAILABLE",
-          message: "All three model providers failed or returned invalid JSON. No brief is shown rather than an unverified one.",
+          message:
+            "All three model providers failed or returned invalid JSON. No brief is shown rather than an unverified one.",
         },
         { status: 502 },
       );
     }
     console.error("stock-brief failed", err);
-    return NextResponse.json({ error: "BRIEF_FAILED", message: "The brief could not be produced." }, { status: 500 });
+    return NextResponse.json(
+      { error: "BRIEF_FAILED", message: "The brief could not be produced." },
+      { status: 500 },
+    );
   }
 }

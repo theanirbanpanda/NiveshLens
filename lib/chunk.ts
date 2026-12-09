@@ -3,6 +3,9 @@
  *
  * A chunk NEVER spans a page boundary: that is what lets us promise an exact
  * page number for every quote. If we merged pages we could not.
+ *
+ * Sizing follows the Phase 1 brief of ~800 tokens with ~100 tokens overlap,
+ * using the standard 4-characters-per-token approximation (3200 / 400 chars).
  */
 
 export interface ParsedPage {
@@ -16,9 +19,9 @@ export interface Chunk {
   content: string;
 }
 
-const TARGET = 1200;
-const HARD_MAX = 1600;
-const OVERLAP = 220;
+const TARGET = 3200;
+const HARD_MAX = 4000;
+const OVERLAP = 400;
 const MIN_CHUNK = 200;
 
 function clean(text: string): string {

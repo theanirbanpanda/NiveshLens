@@ -1,7 +1,6 @@
 import type {
   HoldingComputed,
-  HoldingInput,
-  Portfolio,
+  ParsedHolding,
   RiskReport,
   SectorSlice,
   StressResult,
@@ -11,7 +10,7 @@ import type {
  * Deterministic portfolio risk engine.
  *
  * Every rupee figure the product shows is computed here. There is no model
- * call, no randomness, no date dependency. Inputs are the parsed holdings;
+ * call, no randomness, no date dependency. Inputs are Zod-validated holdings;
  * outputs are reproducible to the paisa for the same input file.
  */
 
@@ -28,34 +27,12 @@ export function pct(n: number): number {
   return Math.round((n + Math.sign(n) * EPSILON) * 10000) / 10000;
 }
 
-const ETF_ISIN_PREFIXES = ["INF"]; // Indian mutual-fund / ETF ISINs
-const ETF_SYMBOL_HINTS = ["ETF", "BEES", "GOLD", "SILVER", "LIQUID", "NIFTY"];
-
-export function isEtf(h: HoldingInput): boolean {
-  const type = (h.instrumentType ?? "").toUpperCase();
-  if (type.includes("ETF")) return true;
-  if (h.sector.toUpperCase() === "ETF") return true;
-  if (ETF_ISIN_PREFIXES.some((p) => h.isin.toUpperCase().startsWith(p))) return true;
-  return ETF_SYMBOL_HINTS.some((k) => h.symbol.toUpperCase().includes(k));
-}
-
-export function computeHoldings(portfolio: Portfolio): HoldingComputed[] {
-  const rows = portfolio.holdings.map((h) => {
-    const invested = inr(h.quantity * h.averagePrice);
-    const currentValue = inr(h.quantity * h.lastPrice);
-    const pnl = inr(currentValue - invested);
-    const pnlPct = invested > 0 ? pct((pnl / invested) * 100) : 0;
-    return {
-      ...h,
-      invested,
-      currentValue,
-      pnl,
-      pnlPct,
-      weightPct: 0,
-      isEtf: isEtf(h),
-      sectorKey: h.sector || "UNCLASSIFIED",
-    } satisfies HoldingComputed;
-  });
+export function computeHoldings(holdings: ParsedHolding[]): HoldingComputed[] {
+  const rows = holdings.map((h) => ({
+    ...h,
+    weightPct: 0,
+    sectorKey: h.sector || "UNCLASSIFIED",
+  }));
 
   const total = rows.reduce((s, r) => s + r.currentValue, 0);
   for (const r of rows) r.weightPct = total > 0 ? pct((r.currentValue / total) * 100) : 0;
@@ -70,38 +47,57 @@ function bandForHhi(hhi: number): RiskReport["concentration"]["band"] {
   return "highly concentrated";
 }
 
-export function stressSectorDrop(sectors: SectorSlice[], equityValue: number, drop = 0.15): StressResult {
+export function stressSectorDrop(
+  sectors: SectorSlice[],
+  equityValue: number,
+  portfolioValue: number,
+  drop = 0.15,
+): StressResult {
   const perSector = sectors.map((s) => {
     const lossInr = inr(s.currentValue * drop);
     return {
       sector: s.sector,
       lossInr,
-      lossPctOfPortfolio: equityValue > 0 ? pct((lossInr / equityValue) * 100) : 0,
+      lossPctOfPortfolio: portfolioValue > 0 ? pct((lossInr / portfolioValue) * 100) : 0,
     };
   });
-  const worst = [...perSector].sort((a, b) => b.lossInr - a.lossInr)[0] ?? {
+
+  const topSectors = perSector.slice(0, 2).map((s) => ({
+    ...s,
+    sentence:
+      `If ${s.sector} falls 15%, your portfolio value would drop by ` +
+      `₹${s.lossInr.toLocaleString("en-IN")} (${s.lossPctOfPortfolio.toFixed(2)}%).`,
+  }));
+
+  const worst = topSectors[0] ?? {
     sector: "—",
     lossInr: 0,
     lossPctOfPortfolio: 0,
+    sentence: "There are no equity sectors to stress-test.",
   };
   const allSectorsLossInr = inr(equityValue * drop);
+
   return {
     worstSector: worst.sector,
     lossInr: worst.lossInr,
     lossPctOfPortfolio: worst.lossPctOfPortfolio,
+    topSectors,
     allSectorsLossInr,
-    allSectorsLossPct: equityValue > 0 ? pct((allSectorsLossInr / equityValue) * 100) : 0,
+    allSectorsLossPct: portfolioValue > 0 ? pct((allSectorsLossInr / portfolioValue) * 100) : 0,
     perSector: perSector.sort((a, b) => b.lossInr - a.lossInr),
   };
 }
 
-export function computeRisk(portfolio: Portfolio, opts?: { unindexedSymbols?: string[] }): RiskReport {
-  const holdings = computeHoldings(portfolio);
-  const equity = holdings.filter((h) => !h.isEtf);
-  const etf = holdings.filter((h) => h.isEtf);
+export function computeRisk(
+  holdings: ParsedHolding[],
+  opts?: { unindexedSymbols?: string[] },
+): RiskReport {
+  const computed = computeHoldings(holdings);
+  const equity = computed.filter((h) => !h.isEtf);
+  const etf = computed.filter((h) => h.isEtf);
 
-  const invested = inr(holdings.reduce((s, h) => s + h.invested, 0));
-  const currentValue = inr(holdings.reduce((s, h) => s + h.currentValue, 0));
+  const invested = inr(computed.reduce((s, h) => s + h.investedValue, 0));
+  const currentValue = inr(computed.reduce((s, h) => s + h.currentValue, 0));
   const equityValue = inr(equity.reduce((s, h) => s + h.currentValue, 0));
   const etfValue = inr(etf.reduce((s, h) => s + h.currentValue, 0));
   const pnl = inr(currentValue - invested);
@@ -117,7 +113,7 @@ export function computeRisk(portfolio: Portfolio, opts?: { unindexedSymbols?: st
       holdingsCount: 0,
     };
     cur.currentValue = inr(cur.currentValue + h.currentValue);
-    cur.invested = inr(cur.invested + h.invested);
+    cur.invested = inr(cur.invested + h.investedValue);
     cur.holdingsCount += 1;
     bySector.set(key, cur);
   }
@@ -133,8 +129,16 @@ export function computeRisk(portfolio: Portfolio, opts?: { unindexedSymbols?: st
   const top3WeightPct = pct(sectors.slice(0, 3).reduce((s, x) => s + x.weightPct, 0));
   const topSector = sectors[0];
 
+  // Individual-stock concentration, excluding ETFs, as a share of total value.
+  const top2Equity = [...equity].sort((a, b) => b.currentValue - a.currentValue).slice(0, 2);
+  const top2Stocks = top2Equity.map((h) => ({
+    symbol: h.symbol,
+    weightPct: currentValue > 0 ? pct((h.currentValue / currentValue) * 100) : 0,
+  }));
+  const top2StockConcentrationPct = pct(top2Stocks.reduce((s, x) => s + x.weightPct, 0));
+
   const flags: RiskReport["flags"] = [];
-  const biggest = holdings[0];
+  const biggest = computed[0];
   if (biggest && biggest.weightPct > 20) {
     flags.push({
       code: "SINGLE_STOCK_OVER_20",
@@ -168,7 +172,7 @@ export function computeRisk(portfolio: Portfolio, opts?: { unindexedSymbols?: st
       valuePct: etfWeightPct,
     });
   }
-  const losers = holdings.filter((h) => h.pnlPct <= -25);
+  const losers = computed.filter((h) => h.pnlPct <= -25);
   if (losers.length > 0) {
     flags.push({
       code: "LOSS_OVER_25",
@@ -188,14 +192,6 @@ export function computeRisk(portfolio: Portfolio, opts?: { unindexedSymbols?: st
     });
   }
 
-  const summary = portfolio.meta.brokerSummary;
-  const deltaInvested = summary?.invested !== undefined ? inr(invested - summary.invested) : null;
-  const deltaCurrentValue = summary?.currentValue !== undefined ? inr(currentValue - summary.currentValue) : null;
-  const ok =
-    deltaInvested === null && deltaCurrentValue === null
-      ? null
-      : Math.abs(deltaInvested ?? 0) <= 1 && Math.abs(deltaCurrentValue ?? 0) <= 1;
-
   return {
     totals: {
       invested,
@@ -205,7 +201,7 @@ export function computeRisk(portfolio: Portfolio, opts?: { unindexedSymbols?: st
       equityValue,
       etfValue,
       etfWeightPct,
-      holdingsCount: holdings.length,
+      holdingsCount: computed.length,
       etfCount: etf.length,
     },
     sectors,
@@ -215,9 +211,35 @@ export function computeRisk(portfolio: Portfolio, opts?: { unindexedSymbols?: st
       topSector: topSector?.sector ?? "—",
       topSectorWeightPct: topSector?.weightPct ?? 0,
       top3WeightPct,
+      top2StockConcentrationPct,
+      top2Stocks,
     },
     flags,
-    stress15Pct: stressSectorDrop(sectors, equityValue, 0.15),
+    stress15Pct: stressSectorDrop(sectors, equityValue, currentValue, 0.15),
+    reconciliation: {
+      brokerInvested: undefined,
+      brokerCurrentValue: undefined,
+      deltaInvested: null,
+      deltaCurrentValue: null,
+      ok: null,
+    },
+  };
+}
+
+/** Fills reconciliation from the broker summary block without doing any math in the UI. */
+export function reconcile(
+  report: RiskReport,
+  summary: { invested?: number; currentValue?: number } | undefined,
+): RiskReport {
+  const deltaInvested = summary?.invested !== undefined ? inr(report.totals.invested - summary.invested) : null;
+  const deltaCurrentValue =
+    summary?.currentValue !== undefined ? inr(report.totals.currentValue - summary.currentValue) : null;
+  const ok =
+    deltaInvested === null && deltaCurrentValue === null
+      ? null
+      : Math.abs(deltaInvested ?? 0) <= 1 && Math.abs(deltaCurrentValue ?? 0) <= 1;
+  return {
+    ...report,
     reconciliation: {
       brokerInvested: summary?.invested,
       brokerCurrentValue: summary?.currentValue,

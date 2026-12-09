@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { parseZerodhaHoldings } from "@/lib/parser";
-import { computeHoldings, computeRisk } from "@/lib/riskEngine";
+import { parseZerodhaFile } from "@/lib/parser";
+import { computeHoldings, computeRisk, reconcile } from "@/lib/riskEngine";
 import { indexedTickers } from "@/lib/corpus";
 
 export const runtime = "nodejs";
@@ -28,14 +28,17 @@ export async function POST(request: Request) {
   }
   if (!/\.xlsx$/i.test(file.name)) {
     return NextResponse.json(
-      { error: "NiveshLens currently reads Zerodha .xlsx exports. Download the holdings statement from Zerodha Console and upload that file." },
+      {
+        error:
+          "NiveshLens currently reads Zerodha .xlsx exports. Download the holdings statement from Zerodha Console and upload that file.",
+      },
       { status: 415 },
     );
   }
 
-  let portfolio;
+  let parsed;
   try {
-    portfolio = parseZerodhaHoldings(Buffer.from(await file.arrayBuffer()));
+    parsed = parseZerodhaFile(Buffer.from(await file.arrayBuffer()));
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Could not read this workbook." },
@@ -52,19 +55,19 @@ export async function POST(request: Request) {
     indexed = new Set<string>();
   }
 
-  const equityLike = portfolio.holdings.filter((h) => !h.symbol.toUpperCase().includes("ETF"));
-  const unindexed = equityLike
+  const unindexed = parsed.holdings
+    .filter((h) => !h.isEtf)
     .map((h) => h.symbol.toUpperCase())
     .filter((s) => !indexed.has(s));
 
-  const risk = computeRisk(portfolio, { unindexedSymbols: unindexed });
-  const holdings = computeHoldings(portfolio).map((h) => ({
+  const risk = reconcile(computeRisk(parsed.holdings, { unindexedSymbols: unindexed }), parsed.meta.brokerSummary);
+  const holdings = computeHoldings(parsed.holdings).map((h) => ({
     ...h,
     indexed: indexed.has(h.symbol.toUpperCase()),
   }));
 
   return NextResponse.json({
-    meta: portfolio.meta,
+    meta: parsed.meta,
     holdings,
     risk,
     indexed: [...indexed],

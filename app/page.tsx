@@ -19,8 +19,8 @@ interface VerifiedBullet {
   heading: string;
   claim: string;
   quote: string;
-  page: number;
-  claimedPage: number;
+  pageNumber: number;
+  claimedPageNumber: number;
   pageMatched: boolean;
   sourceUrl: string;
   sourceTitle: string;
@@ -28,12 +28,14 @@ interface VerifiedBullet {
 
 interface AgentRun {
   bullets: VerifiedBullet[];
-  dropped: Array<{ reason: string; claim: string; quote: string; page: number }>;
-  meta: { provider: string; model: string; latencyMs: number } | null;
+  dropped: Array<{ reason: string; claim: string; quote: string; pageNumber: number }>;
+  provider: string | null;
+  latencyMs: number;
   error?: string;
 }
 
 interface StockBrief {
+  status: "ok";
   ticker: string;
   document: {
     company: string;
@@ -46,12 +48,14 @@ interface StockBrief {
   growth: AgentRun;
   risk: AgentRun;
   totals: { verified: number; dropped: number; pageMismatches: number };
+  provider: string | null;
+  latencyMs: number;
 }
 
 interface Citation {
   quote: string;
-  page: number;
-  claimedPage: number;
+  pageNumber: number;
+  claimedPageNumber: number;
   pageMatched: boolean;
   sourceUrl: string;
 }
@@ -61,7 +65,8 @@ interface AskResult {
   answer: string;
   citations: Citation[];
   detail?: string;
-  meta?: { provider: string; model: string; latencyMs: number };
+  provider?: string;
+  latencyMs?: number;
 }
 
 /* -------------------------------------------------------------- formatting */
@@ -244,12 +249,16 @@ function Report({
           className={`rounded-full px-2.5 py-1 ${
             risk.reconciliation.ok === false
               ? "bg-[var(--warn-soft)] text-[var(--warn)]"
-              : "bg-emerald-50 text-emerald-700"
+              : risk.reconciliation.ok === true
+                ? "bg-emerald-50 text-emerald-700"
+                : "bg-slate-100 text-slate-600"
           }`}
         >
           {risk.reconciliation.ok === false
             ? "Totals differ from the file summary"
-            : "Reconciled with the file summary"}
+            : risk.reconciliation.ok === true
+              ? "Reconciled with the file summary"
+              : "No file summary to reconcile"}
         </span>
       </div>
 
@@ -276,6 +285,9 @@ function Report({
           <p className="mt-1 truncate text-xs text-[var(--muted)]" title={risk.concentration.topSector}>
             {risk.concentration.topSector} · {risk.concentration.band}
           </p>
+          <p className="mt-1 text-[11px] text-[var(--muted)]">
+            Top 2 stocks {risk.concentration.top2StockConcentrationPct.toFixed(1)}%
+          </p>
         </Card>
 
         <Card label={`Stress test: ${risk.stress15Pct.worstSector} −15%`}>
@@ -283,7 +295,7 @@ function Report({
             −{money.format(risk.stress15Pct.lossInr)}
           </p>
           <p className="mt-1 text-xs text-[var(--muted)]">
-            {risk.stress15Pct.lossPctOfPortfolio.toFixed(2)}% of equity value · all sectors −15% would be −
+            {risk.stress15Pct.lossPctOfPortfolio.toFixed(2)}% of portfolio value · all sectors −15% would be −
             {money.format(risk.stress15Pct.allSectorsLossInr)}
           </p>
         </Card>
@@ -327,6 +339,14 @@ function Report({
             );
           })}
         </ul>
+
+        <div className="mt-4 space-y-1 border-t border-[var(--line)] pt-3">
+          {risk.stress15Pct.topSectors.map((s) => (
+            <p key={s.sector} className="text-xs leading-relaxed text-[var(--muted)]">
+              {s.sentence}
+            </p>
+          ))}
+        </div>
 
         {risk.flags.length > 0 && (
           <ul className="mt-4 space-y-1.5 border-t border-[var(--line)] pt-3">
@@ -379,7 +399,7 @@ function Report({
                       {!h.isEtf && !h.indexed && <Badge tone="amber">No transcript indexed</Badge>}
                     </div>
                     <p className="mt-0.5 truncate text-xs text-[var(--muted)]">
-                      {h.sector} · {h.quantity} qty · avg {money2.format(h.averagePrice)}
+                      {h.sector} · {h.qty} qty · avg {money2.format(h.avgPrice)}
                     </p>
                   </div>
 
@@ -511,7 +531,8 @@ function BriefPanel({ ticker, onClose }: { ticker: string; onClose: () => void }
     }
   }
 
-  const meta = brief?.growth.meta ?? brief?.risk.meta ?? null;
+  const provider = brief ? (brief.provider ?? brief.growth.provider ?? brief.risk.provider) : null;
+  const latency = brief ? brief.latencyMs : null;
 
   return (
     <div className="border-t border-[var(--line)] bg-slate-50/70 px-4 py-5">
@@ -533,9 +554,9 @@ function BriefPanel({ ticker, onClose }: { ticker: string; onClose: () => void }
           )}
         </div>
         <div className="flex items-center gap-2">
-          {meta && (
+          {provider && (
             <span className="rounded-full bg-white px-2 py-1 text-[10px] text-[var(--muted)] ring-1 ring-[var(--line)]">
-              {meta.provider} · {meta.model} · {meta.latencyMs} ms
+              {provider} · {latency} ms
             </span>
           )}
           <button onClick={onClose} className="text-xs text-[var(--muted)] hover:text-[var(--ink)]">
@@ -597,18 +618,19 @@ function BriefPanel({ ticker, onClose }: { ticker: string; onClose: () => void }
               >
                 <p className="leading-relaxed">{ask.answer}</p>
                 {ask.citations.map((c, i) => (
-                  <details key={`${c.page}-${i}`} className="mt-2 text-xs">
+                  <details key={`${c.pageNumber}-${i}`} className="mt-2 text-xs">
                     <summary className="cursor-pointer select-none font-medium">
-                      [Page {c.page}] {c.pageMatched ? "page verified" : `model said page ${c.claimedPage}; corrected`}
+                      [Page {c.pageNumber}]{" "}
+                      {c.pageMatched ? "page verified" : `model said page ${c.claimedPageNumber}; corrected`}
                     </summary>
                     <blockquote className="mt-1 border-l-2 border-[var(--accent)] pl-3 italic text-[var(--muted)]">
                       “{c.quote}”
                     </blockquote>
                   </details>
                 ))}
-                {ask.meta && (
+                {ask.provider && (
                   <p className="mt-2 text-[10px] text-[var(--muted)]">
-                    {ask.meta.provider} · {ask.meta.model} · {ask.meta.latencyMs} ms
+                    {ask.provider} · {ask.latencyMs} ms
                   </p>
                 )}
               </div>
@@ -646,12 +668,12 @@ function Column({
       ) : (
         <ul className="space-y-2">
           {run.bullets.map((b, i) => (
-            <li key={`${b.page}-${i}`} className="rounded-lg bg-slate-50 px-3 py-2">
+            <li key={`${b.pageNumber}-${i}`} className="rounded-lg bg-slate-50 px-3 py-2">
               <p className="text-xs font-semibold">{b.heading}</p>
               <p className="mt-0.5 text-xs leading-relaxed text-slate-700">{b.claim}</p>
               <details className="mt-1 text-[11px]">
                 <summary className="cursor-pointer select-none text-[var(--accent)]">
-                  [Page {b.page}] quote
+                  [Page {b.pageNumber}] quote
                   {!b.pageMatched && <span className="ml-1 text-[var(--warn)]">(page corrected)</span>}
                 </summary>
                 <blockquote className="mt-1 border-l-2 border-[var(--line)] pl-2 italic text-[var(--muted)]">

@@ -1,49 +1,55 @@
+import manifestJson from "../scripts/corpus-manifest.json";
 import { query } from "./db";
 
-export interface DocumentMeta {
-  id: number;
+/**
+ * Corpus metadata lives in the manifest; chunk/page counts come from Postgres.
+ * The database stores only the filing text and its embedding, so the exact
+ * source document for every citation is resolved here.
+ */
+
+export interface ManifestEntry {
   ticker: string;
   company: string;
-  title: string;
   quarter: string;
+  title: string;
   sourceUrl: string;
-  pages: number;
-  chunkCount: number;
-  credits: number;
+  file: string;
 }
 
-interface Row {
-  id: number;
-  ticker: string;
-  company: string;
-  title: string;
-  quarter: string;
-  source_url: string;
+export interface DocumentMeta extends ManifestEntry {
   pages: number;
-  chunk_count: number;
-  credits: number;
+  chunkCount: number;
+}
+
+const MANIFEST = manifestJson as ManifestEntry[];
+
+interface CountRow {
+  ticker: string;
+  quarter: string;
+  pages: number;
+  chunks: number;
+}
+
+async function counts(): Promise<Map<string, { pages: number; chunks: number }>> {
+  const rows = await query<CountRow>(
+    `select ticker, quarter, max(page_number)::int as pages, count(*)::int as chunks
+       from filing_chunks
+      group by ticker, quarter`,
+  );
+  const map = new Map<string, { pages: number; chunks: number }>();
+  for (const r of rows) {
+    map.set(`${r.ticker}|${r.quarter}`, { pages: Number(r.pages), chunks: Number(r.chunks) });
+  }
+  return map;
 }
 
 export async function listDocuments(): Promise<DocumentMeta[]> {
-  const rows = await query<Row>(
-    `select d.id, d.ticker, d.company, d.title, d.quarter, d.source_url, d.pages, d.credits,
-            count(c.id)::int as chunk_count
-       from documents d
-       left join chunks c on c.document_id = d.id
-      group by d.id
-      order by d.ticker`,
-  );
-  return rows.map((r) => ({
-    id: Number(r.id),
-    ticker: r.ticker,
-    company: r.company,
-    title: r.title,
-    quarter: r.quarter,
-    sourceUrl: r.source_url,
-    pages: Number(r.pages),
-    chunkCount: Number(r.chunk_count),
-    credits: Number(r.credits),
-  }));
+  const byKey = await counts();
+  return MANIFEST.flatMap((entry) => {
+    const c = byKey.get(`${entry.ticker}|${entry.quarter}`);
+    if (!c || c.chunks === 0) return [];
+    return [{ ...entry, pages: c.pages, chunkCount: c.chunks }];
+  });
 }
 
 export async function getDocument(ticker: string): Promise<DocumentMeta | null> {
@@ -52,6 +58,14 @@ export async function getDocument(ticker: string): Promise<DocumentMeta | null> 
 }
 
 export async function indexedTickers(): Promise<Set<string>> {
-  const docs = await listDocuments();
-  return new Set(docs.map((d) => d.ticker.toUpperCase()));
+  const rows = await query<{ ticker: string }>(`select distinct ticker from filing_chunks`);
+  return new Set(rows.map((r) => r.ticker.toUpperCase()));
+}
+
+export function manifestEntry(ticker: string): ManifestEntry | null {
+  return MANIFEST.find((m) => m.ticker.toUpperCase() === ticker.toUpperCase()) ?? null;
+}
+
+export function manifest(): ManifestEntry[] {
+  return MANIFEST;
 }

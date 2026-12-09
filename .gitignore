@@ -13,3 +13,6 @@ fixtures/
 *.log
 .DS_Store
 coverage/
+
+# Real broker export used by the Phase 1 verification gate
+holdings-*.xlsx

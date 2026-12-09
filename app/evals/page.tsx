@@ -13,6 +13,7 @@ interface TestRow {
 
 interface Results {
   generatedAt: string;
+  dataset?: { factual: number; unanswerable: number; sebi: number; total: number };
   modelChain: Array<{ provider: string; model: string }>;
   corpus: {
     totalDocuments: number;
@@ -39,12 +40,22 @@ interface Results {
     guardrailPrecisionPct: number | null;
     avgLatencyMs: number;
     p95LatencyMs: number;
+    avgCostPerQueryInr?: number;
     totalCostInr: number;
     paidCalls: number;
     providerUsage: Record<string, number>;
     testsPassed: number;
     testsTotal: number;
   };
+  briefs?: Array<{
+    ticker: string;
+    verified: number;
+    dropped: number;
+    pageMismatches: number;
+    provider: string | null;
+    latencyMs: number;
+    error?: string;
+  }>;
   tests: TestRow[];
 }
 
@@ -84,8 +95,11 @@ export default function EvalsPage() {
         <h1 className="text-balance text-4xl font-semibold tracking-tight sm:text-5xl">Proof, not promises.</h1>
         <p className="mx-auto mt-4 max-w-2xl text-pretty text-base leading-relaxed text-[var(--muted)]">
           These numbers are written by <code className="rounded bg-slate-100 px-1 py-0.5 text-sm">npm run eval</code>{" "}
-          against the live transcript corpus and real model calls. No mocked providers, no LLM judge — quotes are
-          re-verified by string match against Postgres.
+          against the live transcript corpus and real model calls
+          {data?.dataset
+            ? ` (${data.dataset.factual} factual, ${data.dataset.unanswerable} unanswerable, ${data.dataset.sebi} SEBI traps)`
+            : ""}
+          . No mocked providers, no LLM judge — quotes are re-verified by string match against Postgres.
         </p>
       </section>
 
@@ -132,9 +146,9 @@ export default function EvalsPage() {
               sub={`p95 ${data.summary.p95LatencyMs} ms per grounded request`}
             />
             <Metric
-              label="Marginal cost"
-              value={`₹${data.summary.totalCostInr.toFixed(2)}`}
-              sub={`${data.summary.paidCalls} paid calls · all hops on free tiers`}
+              label="Cost per query"
+              value={`₹${(data.summary.avgCostPerQueryInr ?? 0).toFixed(4)}`}
+              sub={`${data.summary.paidCalls} paid calls · total ₹${data.summary.totalCostInr.toFixed(2)} · free tiers`}
             />
             <Metric
               label="Tests passed"
@@ -180,6 +194,40 @@ export default function EvalsPage() {
               </table>
             </div>
           </section>
+
+          {data.briefs && data.briefs.length > 0 && (
+            <section className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5">
+              <h2 className="text-sm font-semibold">Growth + Risk brief validation</h2>
+              <p className="mt-1 text-xs text-[var(--muted)]">
+                Each bullet is re-checked against the cited chunk in Postgres. Dropped counts quotes the model proposed
+                that failed verbatim verification; they never reach the UI.
+              </p>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[460px] text-left text-xs">
+                  <thead className="text-[var(--muted)]">
+                    <tr className="border-b border-[var(--line)]">
+                      <th className="py-2 font-medium">Ticker</th>
+                      <th className="py-2 text-right font-medium">Verified</th>
+                      <th className="py-2 text-right font-medium">Dropped</th>
+                      <th className="py-2 text-right font-medium">Page fixes</th>
+                      <th className="py-2 text-right font-medium">Provider</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--line)]">
+                    {data.briefs.map((b) => (
+                      <tr key={b.ticker}>
+                        <td className="py-2 font-medium">{b.ticker}</td>
+                        <td className="py-2 text-right tnum">{b.verified}</td>
+                        <td className="py-2 text-right tnum">{b.dropped}</td>
+                        <td className="py-2 text-right tnum">{b.pageMismatches}</td>
+                        <td className="py-2 text-right">{b.error ? `error: ${b.error}` : b.provider ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           <section>
             <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">

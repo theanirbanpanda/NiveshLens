@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
-import type { HoldingInput, HoldingsFileMeta, Portfolio } from "./types";
+import { z } from "zod";
+import type { HoldingsFileMeta, ParsedHolding, ParsedPortfolio } from "./types";
 
 /**
  * Zerodha console holdings parser.
@@ -7,9 +8,30 @@ import type { HoldingInput, HoldingsFileMeta, Portfolio } from "./types";
  * Deliberately the ONLY place that knows about broker spreadsheet layout.
  * To add Groww/Upstox later, add a sibling module and route by header
  * signature — nothing downstream changes.
+ *
+ * The header row is found dynamically ("Symbol" + "ISIN"), so every metadata
+ * row above it (client ID, statement date, summary block) is discarded without
+ * ever being interpreted as a holding.
  */
 
-const REQUIRED_HEADERS = ["symbol", "quantity available", "average price"] as const;
+const HoldingSchema = z.object({
+  symbol: z.string().min(1),
+  isin: z.string(),
+  sector: z.string().min(1),
+  qty: z.number().finite().positive(),
+  avgPrice: z.number().finite().nonnegative(),
+  ltp: z.number().finite().nonnegative(),
+  investedValue: z.number().finite(),
+  currentValue: z.number().finite(),
+  pnl: z.number().finite(),
+  pnlPct: z.number().finite(),
+  isEtf: z.boolean(),
+});
+
+const HoldingsSchema = z.array(HoldingSchema);
+
+const EPSILON = 1e-9;
+const round2 = (n: number) => Math.round((n + Math.sign(n) * EPSILON) * 100) / 100;
 
 function norm(v: unknown): string {
   return String(v ?? "")
@@ -25,7 +47,7 @@ function num(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** Header lookup that tolerates Zerodha's two variants (Equity vs Combined). */
+/** Header lookup that tolerates Zerodha's Equity vs Combined variants. */
 function buildColumns(headerRow: unknown[]): Record<string, number> {
   const map: Record<string, number> = {};
   headerRow.forEach((cell, i) => {
@@ -45,8 +67,8 @@ function pick(cols: Record<string, number>, ...candidates: string[]): number | u
 
 function findHeaderRow(rows: unknown[][]): number {
   for (let i = 0; i < Math.min(rows.length, 80); i++) {
-    const joined = rows[i].map((c) => norm(c).toLowerCase()).join("|");
-    if (REQUIRED_HEADERS.every((h) => joined.includes(h))) return i;
+    const cells = rows[i].map((c) => norm(c).toLowerCase());
+    if (cells.includes("symbol") && cells.includes("isin")) return i;
   }
   return -1;
 }
@@ -93,13 +115,25 @@ function readBrokerSummary(rows: unknown[][], headerIdx: number): HoldingsFileMe
   return found ? out : undefined;
 }
 
-export function parseZerodhaHoldings(buffer: ArrayBuffer | Buffer): Portfolio {
+/**
+ * Phase 1 contract: Zod-validated array of holdings.
+ * Throws if the workbook does not contain a Zerodha holdings table or if any
+ * row produces a non-finite number. Never returns NaN.
+ */
+export function parseZerodhaHoldings(buffer: ArrayBuffer | Buffer): ParsedHolding[] {
+  return parseZerodhaFile(buffer).holdings;
+}
+
+/**
+ * Same parser plus the file-level metadata the Phase 3 UI needs (sheet name,
+ * broker totals, reconciliation warnings).
+ */
+export function parseZerodhaFile(buffer: ArrayBuffer | Buffer): ParsedPortfolio {
   const data = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
   const workbook = XLSX.read(data, { type: "array" });
   const warnings: string[] = [];
 
-  // Prefer "Equity"; Zerodha's "Combined" sheet adds a column and duplicates
-  // mutual-fund rows, so it is only a fallback.
+  // "Equity" is the contract; other sheets are only a tolerant fallback.
   const candidates = [
     ...workbook.SheetNames.filter((n) => /^equity$/i.test(n)),
     ...workbook.SheetNames.filter((n) => !/^equity$/i.test(n)),
@@ -111,37 +145,63 @@ export function parseZerodhaHoldings(buffer: ArrayBuffer | Buffer): Portfolio {
     if (headerIdx === -1) continue;
 
     const cols = buildColumns(rows[headerIdx]);
-    const cSymbol = pick(cols, "symbol")!;
+    const cSymbol = pick(cols, "symbol");
     const cIsin = pick(cols, "isin");
     const cSector = pick(cols, "sector");
-    const cInstr = pick(cols, "instrument type");
-    const cQty = pick(cols, "quantity available")!;
-    const cAvg = pick(cols, "average price")!;
-    const cLast = pick(cols, "previous closing price", "closing price", "last price");
-    const cPnl = pick(cols, "unrealized p&l", "unrealised p&l");
+    const cQty = pick(cols, "quantity available", "quantity");
+    const cAvg = pick(cols, "average price", "avg price");
+    const cLtp = pick(cols, "previous closing price", "closing price", "last price", "ltp");
 
-    if (cLast === undefined) {
-      warnings.push(`Sheet "${sheetName}" has no closing-price column; skipped.`);
+    if (cSymbol === undefined || cIsin === undefined || cQty === undefined || cAvg === undefined || cLtp === undefined) {
+      warnings.push(`Sheet "${sheetName}" matched Symbol/ISIN but lacks quantity, average price or LTP columns; skipped.`);
       continue;
     }
 
-    const holdings: HoldingInput[] = [];
-    for (const row of rows.slice(headerIdx + 1)) {
+    const holdings: ParsedHolding[] = [];
+    for (let r = headerIdx + 1; r < rows.length; r++) {
+      const row = rows[r];
       const symbol = norm(row[cSymbol]).toUpperCase();
-      if (!symbol || /^total$/i.test(symbol)) continue;
+      if (!symbol || /^(total|grand total)$/i.test(symbol)) continue;
+
       const qty = num(row[cQty]);
       if (!Number.isFinite(qty) || qty === 0) continue;
 
-      holdings.push({
+      const avgPrice = num(row[cAvg]);
+      const ltp = num(row[cLtp]);
+      if (!Number.isFinite(avgPrice) || !Number.isFinite(ltp) || avgPrice < 0 || ltp < 0) {
+        throw new Error(`Non-finite price on ${sheetName} row ${r + 1} for ${symbol}: avg=${row[cAvg]}, ltp=${row[cLtp]}`);
+      }
+
+      const investedValue = round2(qty * avgPrice);
+      const currentValue = round2(qty * ltp);
+      const pnl = round2(currentValue - investedValue);
+      const pnlPct = investedValue > 0 ? round2((pnl / investedValue) * 100) : 0;
+      const sector = (cSector !== undefined ? norm(row[cSector]) : "") || "UNCLASSIFIED";
+
+      // Contract: ETF iff the sector column says ETF.
+      const candidate = {
         symbol,
-        isin: cIsin !== undefined ? norm(row[cIsin]) : "",
-        sector: cSector !== undefined ? norm(row[cSector]).toUpperCase() : "UNCLASSIFIED",
-        instrumentType: cInstr !== undefined ? norm(row[cInstr]) : undefined,
-        quantity: qty,
-        averagePrice: num(row[cAvg]),
-        lastPrice: num(row[cLast]),
-        brokerPnl: cPnl !== undefined ? num(row[cPnl]) : undefined,
-      });
+        isin: norm(row[cIsin]),
+        sector: sector.toUpperCase(),
+        qty,
+        avgPrice,
+        ltp,
+        investedValue,
+        currentValue,
+        pnl,
+        pnlPct,
+        isEtf: sector.toUpperCase() === "ETF",
+      };
+
+      const parsed = HoldingSchema.safeParse(candidate);
+      if (!parsed.success) {
+        throw new Error(
+          `Invalid holding on ${sheetName} row ${r + 1} (${symbol}): ${parsed.error.issues
+            .map((i) => `${i.path.join(".")} ${i.message}`)
+            .join("; ")}`,
+        );
+      }
+      holdings.push(parsed.data);
     }
 
     if (holdings.length === 0) {
@@ -149,24 +209,24 @@ export function parseZerodhaHoldings(buffer: ArrayBuffer | Buffer): Portfolio {
       continue;
     }
 
+    const validated = HoldingsSchema.parse(holdings);
     const summary = readBrokerSummary(rows, headerIdx);
-    const invested = holdings.reduce((s, h) => s + h.quantity * h.averagePrice, 0);
-    const current = holdings.reduce((s, h) => s + h.quantity * h.lastPrice, 0);
+    const current = round2(validated.reduce((s, h) => s + h.currentValue, 0));
     if (summary?.currentValue && Math.abs(summary.currentValue - current) > 1) {
       warnings.push(
         `Computed value ₹${current.toFixed(2)} differs from file total ₹${summary.currentValue.toFixed(2)}. ` +
-          `This usually means the file contains rows outside the ${holdings.length} parsed holdings.`,
+          `This usually means the file contains rows outside the ${validated.length} parsed holdings.`,
       );
     }
 
     return {
-      holdings,
-      meta: { broker: "zerodha", sheetName, rowCount: holdings.length, brokerSummary: summary, warnings },
+      holdings: validated,
+      meta: { broker: "zerodha", sheetName, rowCount: validated.length, brokerSummary: summary, warnings },
     };
   }
 
   throw new Error(
-    "Could not find a Zerodha holdings table. Expected a sheet containing " +
-      '"Symbol", "Quantity Available" and "Average Price" columns.',
+    "Could not find a Zerodha holdings table. Expected the Equity sheet with " +
+      '"Symbol", "ISIN", "Quantity Available", "Average Price" and "Previous Closing Price" columns.',
   );
 }

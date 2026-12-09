@@ -2,21 +2,25 @@
  * Shared domain types.
  *
  * Rule of the codebase: money and risk numbers are produced ONLY by
- * lib/riskEngine.ts. Models never author a number that reaches the UI.
+ * lib/riskEngine.ts (plus the per-row arithmetic in lib/parser.ts, which the
+ * risk engine re-sums). Models never author a number that reaches the UI.
  */
 
 export type Broker = "zerodha";
 
-export interface HoldingInput {
+/** Exactly what Phase 1 specifies, Zod-validated at the parser boundary. */
+export interface ParsedHolding {
   symbol: string;
   isin: string;
   sector: string;
-  instrumentType?: string;
-  quantity: number;
-  averagePrice: number;
-  lastPrice: number;
-  /** P&L as stated by the broker file, used only for reconciliation. */
-  brokerPnl?: number;
+  qty: number;
+  avgPrice: number;
+  ltp: number;
+  investedValue: number;
+  currentValue: number;
+  pnl: number;
+  pnlPct: number;
+  isEtf: boolean;
 }
 
 export interface HoldingsFileMeta {
@@ -33,18 +37,13 @@ export interface HoldingsFileMeta {
   warnings: string[];
 }
 
-export interface Portfolio {
-  holdings: HoldingInput[];
+export interface ParsedPortfolio {
+  holdings: ParsedHolding[];
   meta: HoldingsFileMeta;
 }
 
-export interface HoldingComputed extends HoldingInput {
-  invested: number;
-  currentValue: number;
-  pnl: number;
-  pnlPct: number;
+export interface HoldingComputed extends ParsedHolding {
   weightPct: number;
-  isEtf: boolean;
   sectorKey: string;
 }
 
@@ -61,6 +60,13 @@ export interface StressResult {
   worstSector: string;
   lossInr: number;
   lossPctOfPortfolio: number;
+  /** Top two sectors by current value, with a plain-English sentence each. */
+  topSectors: Array<{
+    sector: string;
+    lossInr: number;
+    lossPctOfPortfolio: number;
+    sentence: string;
+  }>;
   /** Rupee loss if every equity sector drops 15% simultaneously. */
   allSectorsLossInr: number;
   allSectorsLossPct: number;
@@ -83,11 +89,13 @@ export interface RiskReport {
   concentration: {
     /** Herfindahl-Hirschman index over equity sectors, 0..1. */
     hhi: number;
-    /** Readable band derived from HHI, not from opinion. */
     band: "diversified" | "moderate" | "concentrated" | "highly concentrated";
     topSector: string;
     topSectorWeightPct: number;
     top3WeightPct: number;
+    /** Top two individual equity holdings as a share of total portfolio value. */
+    top2StockConcentrationPct: number;
+    top2Stocks: Array<{ symbol: string; weightPct: number }>;
   };
   /** Deterministic, threshold-based observations. No advice language. */
   flags: Array<{

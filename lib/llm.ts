@@ -1,24 +1,32 @@
+import { GoogleGenerativeAI } from "@google/generative-ai";
+import OpenAI from "openai";
 import { z } from "zod";
 import { requireEnv } from "./env";
 
 /**
- * Three-hop model chain with hard validation.
+ * Approved, live-verified three-hop model chain.
  *
  *   gemini-3.5-flash-lite  ->  groq/openai-gpt-oss-120b  ->  openrouter free
  *
- * Every hop must return JSON that passes the caller's Zod schema. If a hop
- * fails (network, rate limit, schema), the next one runs. If all three fail we
- * throw: the product surfaces "analysis unavailable" instead of inventing an
- * answer. There is no mock path anywhere in this file.
+ * Every hop is re-validated with the caller's Zod schema. Fallback is triggered
+ * by 429, 503, a >12s timeout, network failure, or schema failure. If all three
+ * hops fail, we throw: the product surfaces "analysis unavailable" instead of
+ * inventing an answer. There is no mock path anywhere in this file.
  */
 
 export const MODEL_CHAIN = [
-  { provider: "gemini", model: "gemini-3.5-flash-lite" },
-  { provider: "groq", model: "openai/gpt-oss-120b" },
-  { provider: "openrouter", model: "nvidia/nemotron-3-ultra-550b-a55b:free" },
+  { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" },
+  { provider: "groq", model: process.env.GROQ_MODEL || "openai/gpt-oss-120b" },
+  {
+    provider: "openrouter",
+    model: process.env.OPENROUTER_MODEL || "nvidia/nemotron-3-ultra-550b-a55b:free",
+  },
 ] as const;
 
 export type Provider = (typeof MODEL_CHAIN)[number]["provider"];
+
+const TIMEOUT_MS = 12_000;
+const MAX_OUTPUT_TOKENS = 2048;
 
 /** Stated USD->INR rate; override with INR_PER_USD to keep the maths auditable. */
 const INR_PER_USD = Number(process.env.INR_PER_USD ?? 88.5);
@@ -26,36 +34,25 @@ const INR_PER_USD = Number(process.env.INR_PER_USD ?? 88.5);
 /**
  * Marginal price in USD per 1M tokens for the credentials we issued.
  * All three hops are on free tiers, so marginal cost is genuinely ₹0 per call.
- * `priced: false` (not `0`) is used for unknown models so a silent 0 can never
- * masquerade as a cheap paid call.
  */
-const PRICING: Record<string, { input: number; output: number; tier: string }> = {
-  "gemini-3.5-flash-lite": { input: 0, output: 0, tier: "AI Studio free tier" },
-  "openai/gpt-oss-120b": { input: 0, output: 0, tier: "Groq free tier" },
-  "nvidia/nemotron-3-ultra-550b-a55b:free": { input: 0, output: 0, tier: "OpenRouter free model" },
+const PRICING: Record<string, { input: number; output: number }> = {
+  "gemini-3.5-flash-lite": { input: 0, output: 0 },
+  "openai/gpt-oss-120b": { input: 0, output: 0 },
+  "nvidia/nemotron-3-ultra-550b-a55b:free": { input: 0, output: 0 },
 };
 
-export interface CallMeta {
-  provider: Provider;
-  model: string;
-  latencyMs: number;
-  tokensIn: number;
-  tokensOut: number;
-  costInr: number;
-  costTier: string;
-  attempts: Array<{ provider: string; model: string; ok: boolean; reason?: string; latencyMs: number }>;
-}
-
-export interface CallResult<T> {
+export interface LLMResult<T> {
   data: T;
-  meta: CallMeta;
+  provider: Provider;
+  latencyMs: number;
+  estCostInr: number;
 }
 
 export class AllProvidersFailed extends Error {
-  constructor(readonly failures: CallMeta["attempts"]) {
+  constructor(readonly failures: Array<{ provider: string; model: string; reason: string; latencyMs: number }>) {
     super(
       "All model providers failed validation or were unavailable: " +
-        failures.map((f) => `${f.provider}:${f.reason ?? "unknown"}`).join(" | "),
+        failures.map((f) => `${f.provider}:${f.reason}`).join(" | "),
     );
   }
 }
@@ -124,203 +121,188 @@ export function toGeminiSchema(schema: z.ZodTypeAny): Record<string, unknown> {
   }
 }
 
-interface RawCall {
+interface HopOutput {
   text: string;
   tokensIn: number;
   tokensOut: number;
-  status: number;
-  error?: string;
 }
 
-function retriable(status: number): boolean {
-  return status === 408 || status === 409 || status === 429 || status >= 500;
-}
-
-async function callGemini(system: string, user: string, schema: z.ZodTypeAny, temp: number): Promise<RawCall> {
-  const key = requireEnv("GEMINI_API_KEY");
-  const model = process.env.GEMINI_MODEL || MODEL_CHAIN[0].model;
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+/** Adapter 1: Google AI SDK, per-adapter config (no shared thinkingBudget). */
+async function callGemini(systemPrompt: string, userPrompt: string, schema: z.ZodTypeAny): Promise<HopOutput> {
+  const client = new GoogleGenerativeAI(requireEnv("GEMINI_API_KEY"));
+  const model = client.getGenerativeModel(
     {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": key },
-      signal: AbortSignal.timeout(30_000),
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: "user", parts: [{ text: user }] }],
-        generationConfig: {
-          temperature: temp,
-          maxOutputTokens: 4096,
-          responseMimeType: "application/json",
-          responseSchema: toGeminiSchema(schema),
-        },
-      }),
+      model: MODEL_CHAIN[0].model,
+      systemInstruction: systemPrompt,
     },
+    { timeout: TIMEOUT_MS },
   );
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }>;
-    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-    error?: { message?: string };
+
+  const generationConfig = {
+    temperature: 0,
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
+    responseMimeType: "application/json",
+    // The SDK passes this JSON schema through to the API unchanged.
+    responseSchema: toGeminiSchema(schema) as never,
   };
-  const text = (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
-  return {
-    text,
-    status: res.status,
-    tokensIn: json.usageMetadata?.promptTokenCount ?? 0,
-    tokensOut: json.usageMetadata?.candidatesTokenCount ?? 0,
-    error: json.error?.message ?? (text ? undefined : `finishReason=${json.candidates?.[0]?.finishReason ?? "none"}`),
-  };
+
+  // Gemini flash-lite returns transient 503s under load. Retry those twice
+  // before falling through to the next hop; a 503 is not a reason to show the
+  // user an error when a two-second wait usually clears it.
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const result = await model.generateContent({
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        generationConfig,
+      });
+      const response = result.response;
+      const usage = response.usageMetadata;
+      return {
+        text: response.text(),
+        tokensIn: usage?.promptTokenCount ?? 0,
+        tokensOut: usage?.candidatesTokenCount ?? 0,
+      };
+    } catch (err) {
+      lastError = err;
+      const message = err instanceof Error ? err.message : String(err);
+      const retryable = /\b(429|500|502|503|504)\b|overloaded|high demand/i.test(message);
+      if (!retryable || attempt === 2) throw err;
+      await sleep(1500 * (attempt + 1));
+    }
+  }
+  throw lastError;
+}
+
+/** Adapters 2 and 3: OpenAI-compatible SDKs with per-provider base URLs. */
+
+/**
+ * Optional global spacing between Groq requests. The free tier's 8,000 TPM
+ * budget is smaller than one full brief, so the eval harness sets this to keep
+ * its own burst from tripping the limit. Production leaves it at 0 and relies
+ * on the fallback chain.
+ */
+let groqNextAt = 0;
+async function groqGate(): Promise<void> {
+  const interval = Number(process.env.GROQ_MIN_INTERVAL_MS ?? 0);
+  if (!Number.isFinite(interval) || interval <= 0) return;
+  const wait = groqNextAt - Date.now();
+  if (wait > 0) await sleep(wait);
+  groqNextAt = Date.now() + interval;
 }
 
 async function callOpenAiCompatible(
-  url: string,
-  key: string,
-  model: string,
-  system: string,
-  user: string,
-  temp: number,
-  jsonMode: boolean,
-  extraHeaders: Record<string, string> = {},
-): Promise<RawCall> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${key}`,
-      ...extraHeaders,
-    },
-    signal: AbortSignal.timeout(40_000),
-    body: JSON.stringify({
-      model,
-      temperature: temp,
-      max_tokens: 4096,
-      ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    }),
+  provider: "groq" | "openrouter",
+  systemPrompt: string,
+  userPrompt: string,
+): Promise<HopOutput> {
+  const hop = MODEL_CHAIN.find((h) => h.provider === provider)!;
+  const client = new OpenAI({
+    apiKey: requireEnv(provider === "groq" ? "GROQ_API_KEY" : "OPENROUTER_API_KEY"),
+    baseURL: provider === "groq" ? "https://api.groq.com/openai/v1" : "https://openrouter.ai/api/v1",
+    timeout: TIMEOUT_MS,
+    maxRetries: 0,
+    defaultHeaders:
+      provider === "openrouter"
+        ? { "HTTP-Referer": "https://niveshlens.vercel.app", "X-Title": "NiveshLens" }
+        : undefined,
   });
-  const json = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    usage?: { prompt_tokens?: number; completion_tokens?: number };
-    error?: { message?: string };
-  };
-  return {
-    text: json.choices?.[0]?.message?.content ?? "",
-    status: res.status,
-    tokensIn: json.usage?.prompt_tokens ?? 0,
-    tokensOut: json.usage?.completion_tokens ?? 0,
-    error: json.error?.message,
-  };
-}
 
-async function runHop(
-  hop: (typeof MODEL_CHAIN)[number],
-  system: string,
-  user: string,
-  schema: z.ZodTypeAny,
-  temp: number,
-): Promise<RawCall> {
-  switch (hop.provider) {
-    case "gemini":
-      return callGemini(system, user, schema, temp);
-    case "groq":
-      return callOpenAiCompatible(
-        "https://api.groq.com/openai/v1/chat/completions",
-        requireEnv("GROQ_API_KEY"),
-        process.env.GROQ_MODEL || hop.model,
-        system,
-        user,
-        temp,
-        true,
-      );
-    case "openrouter":
-      return callOpenAiCompatible(
-        "https://openrouter.ai/api/v1/chat/completions",
-        requireEnv("OPENROUTER_API_KEY"),
-        process.env.OPENROUTER_MODEL || hop.model,
-        system,
-        user,
-        temp,
-        false,
-        { "HTTP-Referer": "https://niveshlens.vercel.app", "X-Title": "NiveshLens" },
-      );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (provider === "groq") await groqGate();
+    try {
+      const completion = await client.chat.completions.create({
+        model: hop.model,
+        temperature: 0,
+        max_tokens: MAX_OUTPUT_TOKENS,
+        // Groq supports JSON object mode; OpenRouter free models do not reliably.
+        ...(provider === "groq" ? { response_format: { type: "json_object" as const } } : {}),
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+      });
+
+      return {
+        text: completion.choices[0]?.message?.content ?? "",
+        tokensIn: completion.usage?.prompt_tokens ?? 0,
+        tokensOut: completion.usage?.completion_tokens ?? 0,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (attempt === 0 && /\b429\b/.test(message)) {
+        const hint = message.match(/try again in ([\d.]+)\s*s/i)?.[1];
+        await sleep(Math.min(Number(hint ?? 8) * 1000 + 500, 20_000));
+        continue;
+      }
+      throw err;
+    }
   }
+  throw new Error("provider request failed after retry");
 }
 
-export async function askJson<T>(
-  args: { system: string; user: string; schema: z.ZodType<T>; temperature?: number },
-): Promise<CallResult<T>> {
-  const failures: CallMeta["attempts"] = [];
-  const temperature = args.temperature ?? 0;
+/**
+ * Phase 2 contract: call the locked chain, validate each hop with Zod, and
+ * return the first grounded JSON result plus its provider, latency and cost.
+ */
+export async function callLLMWithFallback<T>(
+  systemPrompt: string,
+  userPrompt: string,
+  zodSchema: z.ZodType<T>,
+): Promise<LLMResult<T>> {
+  const failures: Array<{ provider: string; model: string; reason: string; latencyMs: number }> = [];
 
   for (const hop of MODEL_CHAIN) {
-    for (let tryNo = 0; tryNo < 2; tryNo++) {
-      const started = Date.now();
+    const started = Date.now();
+    try {
+      const raw =
+        hop.provider === "gemini"
+          ? await callGemini(systemPrompt, userPrompt, zodSchema)
+          : await callOpenAiCompatible(hop.provider, systemPrompt, userPrompt);
+      const latencyMs = Date.now() - started;
+
+      let parsedJson: unknown;
       try {
-        const raw = await runHop(hop, args.system, args.user, args.schema, temperature);
-        const latencyMs = Date.now() - started;
-
-        if (raw.status !== 200) {
-          failures.push({
-            provider: hop.provider,
-            model: hop.model,
-            ok: false,
-            reason: `http ${raw.status}${raw.error ? `: ${raw.error}` : ""}`,
-            latencyMs,
-          });
-          if (retriable(raw.status) && tryNo === 0) {
-            await sleep(700);
-            continue;
-          }
-          break;
-        }
-
-        const parsed = args.schema.safeParse(extractJson(raw.text));
-        if (!parsed.success) {
-          failures.push({
-            provider: hop.provider,
-            model: hop.model,
-            ok: false,
-            reason: `schema: ${parsed.error.issues[0]?.message ?? "invalid"}`,
-            latencyMs,
-          });
-          break;
-        }
-
-        const price = PRICING[hop.model];
-        const costUsd = price
-          ? (raw.tokensIn / 1e6) * price.input + (raw.tokensOut / 1e6) * price.output
-          : 0;
-        return {
-          data: parsed.data,
-          meta: {
-            provider: hop.provider,
-            model: hop.model,
-            latencyMs,
-            tokensIn: raw.tokensIn,
-            tokensOut: raw.tokensOut,
-            costInr: Math.round(costUsd * INR_PER_USD * 10000) / 10000,
-            costTier: price?.tier ?? "unpriced model",
-            attempts: [...failures, { provider: hop.provider, model: hop.model, ok: true, latencyMs }],
-          },
-        };
+        parsedJson = extractJson(raw.text);
       } catch (err) {
-        const latencyMs = Date.now() - started;
         failures.push({
           provider: hop.provider,
           model: hop.model,
-          ok: false,
-          reason: err instanceof Error ? err.message : String(err),
+          reason: err instanceof Error ? err.message : "no JSON",
           latencyMs,
         });
-        if (tryNo === 0) {
-          await sleep(700);
-          continue;
-        }
-        break;
+        continue;
       }
+
+      const parsed = zodSchema.safeParse(parsedJson);
+      if (!parsed.success) {
+        failures.push({
+          provider: hop.provider,
+          model: hop.model,
+          reason: `schema: ${parsed.error.issues[0]?.message ?? "invalid"}`,
+          latencyMs,
+        });
+        continue;
+      }
+
+      const price = PRICING[hop.model];
+      const costUsd = price ? (raw.tokensIn / 1e6) * price.input + (raw.tokensOut / 1e6) * price.output : 0;
+      return {
+        data: parsed.data,
+        provider: hop.provider,
+        latencyMs,
+        estCostInr: Math.round(costUsd * INR_PER_USD * 10000) / 10000,
+      };
+    } catch (err) {
+      const latencyMs = Date.now() - started;
+      const message = err instanceof Error ? err.message : String(err);
+      failures.push({
+        provider: hop.provider,
+        model: hop.model,
+        reason: /timeout|abort|timed out/i.test(message) ? `timeout (>${TIMEOUT_MS}ms)` : message.slice(0, 200),
+        latencyMs,
+      });
+      if (hop.provider !== "openrouter") await sleep(300);
     }
   }
 

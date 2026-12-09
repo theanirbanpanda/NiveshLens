@@ -3,10 +3,12 @@ import type { RetrievedChunk } from "./retrieval";
 /**
  * Citation verifier.
  *
- * A bullet survives only if its quote is a literal substring of the chunk it
- * claims to come from (after whitespace/typography normalisation). Page numbers
- * are taken from the source chunk, never from the model, so a wrong page in the
- * completion is corrected — and counted as a page mismatch for the eval.
+ * A bullet survives only if its quote exists inside the chunk it claims to come
+ * from. The primary test is a normalised substring match; a second,
+ * punctuation/whitespace-insensitive match keeps OCR artefacts from rejecting a
+ * genuinely verbatim quote. Page numbers are taken from the source chunk, never
+ * from the model, so a wrong page in the completion is corrected — and counted
+ * as a page mismatch for the eval.
  */
 
 export function normalize(s: string): string {
@@ -23,15 +25,20 @@ export function normalize(s: string): string {
     .trim();
 }
 
+/** Aggressive comparison that ignores punctuation, spaces and line breaks. */
+export function collapsed(s: string): string {
+  return normalize(s).replace(/[^a-z0-9]/g, "");
+}
+
 export const MIN_QUOTE_CHARS = 40;
 export const MAX_QUOTE_CHARS = 600;
 
 export interface VerifiedQuote {
   quote: string;
-  page: number;
+  pageNumber: number;
   chunkId: number;
   /** Page the model claimed. */
-  claimedPage: number;
+  claimedPageNumber: number;
   pageMatched: boolean;
   sourceTitle: string;
   sourceUrl: string;
@@ -44,7 +51,7 @@ export type VerifyResult =
 
 export function verifyQuote(
   quote: string,
-  claimedPage: number,
+  claimedPageNumber: number,
   chunks: Array<RetrievedChunk & { excerptId: string }>,
 ): VerifyResult {
   const raw = quote.trim().replace(/^["'“”]+|["'“”]+$/g, "");
@@ -55,17 +62,23 @@ export function verifyQuote(
 
   const needle = normalize(raw);
   if (needle.length < MIN_QUOTE_CHARS * 0.6) return { ok: false, reason: "too_short" };
+  const needleCollapsed = collapsed(raw);
 
   for (const chunk of chunks) {
-    if (normalize(chunk.content).includes(needle)) {
+    const haystack = normalize(chunk.content);
+    const haystackCollapsed = collapsed(chunk.content);
+    const found =
+      haystack.includes(needle) ||
+      (needleCollapsed.length >= MIN_QUOTE_CHARS * 0.6 && haystackCollapsed.includes(needleCollapsed));
+    if (found) {
       return {
         ok: true,
         value: {
           quote: raw,
-          page: chunk.page,
+          pageNumber: chunk.pageNumber,
           chunkId: chunk.chunkId,
-          claimedPage,
-          pageMatched: claimedPage === chunk.page,
+          claimedPageNumber,
+          pageMatched: claimedPageNumber === chunk.pageNumber,
           sourceTitle: chunk.title,
           sourceUrl: chunk.sourceUrl,
           excerptId: chunk.excerptId,
@@ -80,7 +93,7 @@ export function buildExcerpts(chunks: RetrievedChunk[]): string {
   return chunks
     .map(
       (c, i) =>
-        `[E${i + 1}] ${c.ticker} | page ${c.page} | ${c.title}\n"""\n${c.content}\n"""`,
+        `[E${i + 1}] ${c.ticker} | page ${c.pageNumber} | ${c.title}\n"""\n${c.content}\n"""`,
     )
     .join("\n\n");
 }

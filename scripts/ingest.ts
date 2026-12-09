@@ -4,14 +4,17 @@ import path from "node:path";
 import { loadEnv, requireEnv } from "../lib/env";
 import { pool, query } from "../lib/db";
 import { chunkPages, type ParsedPage } from "../lib/chunk";
-import { embedDocuments, toPgVector } from "../lib/embeddings";
+import { embedDocuments, embedQuery, toPgVector, EMBEDDING_DIM } from "../lib/embeddings";
+import manifestJson from "./corpus-manifest.json";
 
 /**
- * Ingest pipeline:
- *   PDF -> LlamaParse v2 (page-level markdown) -> page-preserving chunks ->
- *   Gemini embeddings -> Supabase pgvector.
+ * Phase 1 ingestion:
+ *   PDF -> LlamaParse markdown (page-preserving) -> ~800-token chunks with
+ *   ~100-token overlap -> Gemini embeddings -> filing_chunks (pgvector).
  *
- * Idempotent: a document whose checksum already matches is skipped.
+ * Idempotent: parse output is cached by content checksum, and rows are upserted
+ * on the natural key (ticker, quarter, page_number, chunk_index). A failed
+ * embedding run never costs another LlamaParse credit.
  */
 
 interface ManifestEntry {
@@ -24,13 +27,12 @@ interface ManifestEntry {
 }
 
 const API = "https://api.cloud.llamaindex.ai/api/v2/parse";
+const MANIFEST = manifestJson as ManifestEntry[];
 
 async function llamaParse(
   filePath: string,
   cacheKey: string,
 ): Promise<{ pages: ParsedPage[]; credits: number; jobId: string }> {
-  // Parse output is cached by content checksum so a failed embedding run never
-  // costs another LlamaParse credit.
   const cacheDir = path.join(process.cwd(), ".eval-cache", "parse");
   const cacheFile = path.join(cacheDir, `${cacheKey}.json`);
   if (fs.existsSync(cacheFile)) {
@@ -52,7 +54,7 @@ async function llamaParse(
     headers: { authorization: `Bearer ${key}` },
     body: form,
   });
-  const createdJson = (await created.json()) as { id?: string; error?: { message?: string }; detail?: unknown };
+  const createdJson = (await created.json()) as { id?: string; error?: { message?: string } };
   if (!created.ok || !createdJson.id) {
     throw new Error(`LlamaParse upload failed: ${created.status} ${JSON.stringify(createdJson).slice(0, 300)}`);
   }
@@ -90,17 +92,16 @@ async function llamaParse(
 }
 
 async function ingestOne(entry: ManifestEntry): Promise<string> {
-  const filePath = path.join(process.cwd(), "corpus", entry.file);
+  const filePath = path.join(process.cwd(), "data", "pdfs", entry.file);
   if (!fs.existsSync(filePath)) return `${entry.ticker}: SKIPPED (missing ${filePath})`;
 
   const checksum = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
-  const existing = await query<{ checksum: string; chunks: number }>(
-    `select d.checksum, count(c.id)::int as chunks from documents d
-       left join chunks c on c.document_id = d.id
-      where d.ticker = $1 group by d.checksum`,
-    [entry.ticker],
+  const cacheFile = path.join(process.cwd(), ".eval-cache", "parse", `${entry.ticker}-${checksum.slice(0, 12)}.json`);
+  const existing = await query<{ chunks: number }>(
+    `select count(*)::int as chunks from filing_chunks where ticker = $1 and quarter = $2`,
+    [entry.ticker, entry.quarter],
   );
-  if (existing[0]?.checksum === checksum && existing[0].chunks > 0) {
+  if (existing[0]?.chunks > 0 && fs.existsSync(cacheFile)) {
     return `${entry.ticker}: SKIPPED (unchanged, ${existing[0].chunks} chunks)`;
   }
 
@@ -114,22 +115,34 @@ async function ingestOne(entry: ManifestEntry): Promise<string> {
   const client = await pool().connect();
   try {
     await client.query("begin");
-    await client.query(`delete from documents where ticker = $1`, [entry.ticker]);
-    const doc = await client.query<{ id: number }>(
-      `insert into documents (ticker, company, title, quarter, source_url, pages, credits, checksum)
-       values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
-      [entry.ticker, entry.company, entry.title, entry.quarter, entry.sourceUrl, parsed.pages.length, parsed.credits, checksum],
-    );
-    const documentId = doc.rows[0].id;
     for (let i = 0; i < chunks.length; i++) {
       await client.query(
-        `insert into chunks (document_id, ticker, page_number, chunk_index, content, embedding)
-         values ($1,$2,$3,$4,$5,$6::vector)`,
-        [documentId, entry.ticker, chunks[i].page_number, chunks[i].chunk_index, chunks[i].content, toPgVector(vectors[i])],
+        `insert into filing_chunks (ticker, quarter, page_number, chunk_index, content, embedding)
+         values ($1,$2,$3,$4,$5,$6::vector)
+         on conflict (ticker, quarter, page_number, chunk_index)
+         do update set content = excluded.content, embedding = excluded.embedding`,
+        [
+          entry.ticker,
+          entry.quarter,
+          chunks[i].page_number,
+          chunks[i].chunk_index,
+          chunks[i].content,
+          toPgVector(vectors[i]),
+        ],
       );
     }
+    // Remove stale chunks from an earlier, longer version of the same filing.
+    await client.query(
+      `delete from filing_chunks where ticker = $1 and quarter = $2 and chunk_index >= $3`,
+      [entry.ticker, entry.quarter, chunks.length],
+    );
+    // A ticker maps to one latest quarter in this corpus.
+    await client.query(`delete from filing_chunks where ticker = $1 and quarter <> $2`, [
+      entry.ticker,
+      entry.quarter,
+    ]);
     await client.query("commit");
-    return `${entry.ticker}: ingested ${chunks.length} chunks from ${parsed.pages.length} pages (${parsed.credits} credits)`;
+    return `${entry.ticker}: ingested ${chunks.length} chunks from ${parsed.pages.length} pages (${parsed.credits} LlamaParse credits)`;
   } catch (err) {
     await client.query("rollback");
     throw err;
@@ -140,16 +153,21 @@ async function ingestOne(entry: ManifestEntry): Promise<string> {
 
 async function main() {
   loadEnv();
-  const schema = fs.readFileSync(path.join(process.cwd(), "scripts", "schema.sql"), "utf8");
+
+  // Live-verify the embedding model and its exact dimension BEFORE the schema is
+  // applied. If either changes, this fails instead of creating a mismatched column.
+  const probe = await embedQuery("NiveshLens embedding dimension verification probe");
+  if (probe.length !== EMBEDDING_DIM) {
+    throw new Error(`Embedding dimension mismatch: model returned ${probe.length}, schema expects ${EMBEDDING_DIM}`);
+  }
+  console.log(`embedding verified: gemini-embedding-001 · ${probe.length} dimensions`);
+
+  const schema = fs.readFileSync(path.join(process.cwd(), "supabase", "schema.sql"), "utf8");
   await query(schema);
 
   const only = process.argv[2]?.toUpperCase();
-  const manifest = JSON.parse(
-    fs.readFileSync(path.join(process.cwd(), "scripts", "corpus-manifest.json"), "utf8"),
-  ) as ManifestEntry[];
-
   const results: string[] = [];
-  for (const entry of manifest) {
+  for (const entry of MANIFEST) {
     if (only && entry.ticker !== only) continue;
     try {
       results.push(await ingestOne(entry));
@@ -164,5 +182,6 @@ async function main() {
 
 main().catch(async (err) => {
   console.error(err);
+  await pool().end().catch(() => undefined);
   process.exit(1);
 });

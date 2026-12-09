@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { askPortfolioQuestion } from "@/lib/ask";
+import { askPortfolioQuestion } from "@/lib/agents";
 import { AllProvidersFailed } from "@/lib/llm";
 
 export const runtime = "nodejs";
@@ -36,7 +36,8 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           error: "PROVIDERS_UNAVAILABLE",
-          message: "All three model providers failed or returned invalid JSON. Nothing is shown rather than an unverified answer.",
+          message:
+            "All three model providers failed or returned invalid JSON. Nothing is shown rather than an unverified answer.",
         },
         { status: 502 },
       );
