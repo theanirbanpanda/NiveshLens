@@ -133,7 +133,7 @@ async function main() {
     ["Phase 1 · verification gate", true, "scripts/test-phase1.ts (`npm run verify:phase1`)"],
     ["Phase 2 · model chain", true, "lib/llm.ts — gemini-3.5-flash-lite → groq/openai-gpt-oss-120b → openrouter nemotron free, 12s timeouts, Zod per hop"],
     ["Phase 2 · agents", true, "lib/agents.ts — parallel Growth/Risk; verbatim quote + page verification; SEBI gate; absence gate"],
-    ["Phase 2 · eval dataset", true, "evals/dataset.json — exactly 15 factual / 5 unanswerable / 5 SEBI traps"],
+    ["Phase 2 · eval dataset", true, "evals/dataset.json — exactly 15 factual / 2 false-positive / 5 unanswerable / 5 SEBI traps = 27"],
     ["Phase 2 · eval harness", true, "scripts/eval.ts — independent Postgres re-verification, citation %, avoidance %, refusal %, latency, cost"],
     ["Phase 3 · API routes", true, "/api/analyze-portfolio, /api/stock-brief, /api/ask, /api/evals"],
     ["Phase 3 · UI", true, "/ dashboard + /evals proof page, sample portfolio, badges, quote expanders, per-stock ask box"],
@@ -247,7 +247,11 @@ async function main() {
   try {
     const brief = await generateStockBrief("ATHERENERG");
     if (brief.status !== "ok") {
-      line(`Brief ATHERENERG: ${brief.status} (${brief.reason})`);
+      line(
+        `Brief ATHERENERG: ${brief.status} (${
+          brief.status === "unindexed" ? brief.reason : brief.detail
+        })`,
+      );
     } else {
       line(
         `Brief ATHERENERG: ok · provider ${brief.provider ?? "none"} · ${brief.totals.verified} verified · ${brief.totals.dropped} dropped · ${brief.totals.pageMismatches} page fixes`,

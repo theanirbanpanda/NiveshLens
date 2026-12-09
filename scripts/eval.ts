@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadEnv } from "../lib/env";
-import { query, pool } from "../lib/db";
+import { query, pool, pingDatabase, isDatabaseUnavailable } from "../lib/db";
 import { listDocuments } from "../lib/corpus";
 import { evaluateGuardrail } from "../lib/guardrail";
 import { askPortfolioQuestion, generateStockBrief } from "../lib/agents";
@@ -117,6 +117,21 @@ async function reverify(
 
 async function main() {
   loadEnv();
+
+  // Fail fast: a long eval is worthless (and misleading) if Postgres cannot be
+  // reached. Do this before spending a single model token.
+  try {
+    await pingDatabase();
+    console.log("database: connected (select 1 ok)\n");
+  } catch (err) {
+    console.error(
+      `FATAL database_unavailable: ${err instanceof Error ? err.message : String(err)}. ` +
+        "Check DATABASE_URL / network before running the eval.",
+    );
+    await pool().end().catch(() => undefined);
+    process.exit(1);
+  }
+
   // Groq's free tier budgets 8,000 tokens per minute, which is less than one
   // full brief. Space its calls during the eval so the harness measures model
   // quality rather than tripping our own burst limit.
@@ -379,6 +394,22 @@ async function main() {
     process.stdout.write(`[brief] ${ticker} growth+risk ... `);
     try {
       const brief = await generateStockBrief(ticker);
+      if (brief.status === "error") {
+        briefs.push({
+          ticker,
+          verified: 0,
+          dropped: 0,
+          pageMismatches: 0,
+          provider: null,
+          latencyMs: 0,
+          tokensIn: 0,
+          tokensOut: 0,
+          estProdCostInr: 0,
+          error: "database_unavailable",
+        });
+        console.log("FAILED database_unavailable");
+        continue;
+      }
       if (brief.status === "unindexed") {
         briefs.push({
           ticker,

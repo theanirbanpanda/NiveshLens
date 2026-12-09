@@ -10,30 +10,47 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body className="min-h-screen antialiased">
-        <header className="border-b border-[var(--line)] bg-[var(--paper)]/90 backdrop-blur">
-          <div className="mx-auto flex max-w-5xl items-center justify-between px-5 py-4">
-            <Link href="/" className="flex items-baseline gap-2">
-              <span className="text-lg font-semibold tracking-tight">NiveshLens</span>
-              <span className="hidden text-xs text-[var(--muted)] sm:inline">Own your stocks with open eyes.</span>
+    <html lang="en" className="dark">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+          rel="stylesheet"
+        />
+      </head>
+      <body className="min-h-screen bg-[#0B0F14] text-slate-100 antialiased">
+        <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0B0F14]/85 backdrop-blur">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+            <Link href="/" className="flex min-w-0 items-center gap-2">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-400/30 bg-emerald-400/10 text-xs font-semibold text-emerald-400">
+                NL
+              </span>
+              <span className="truncate text-base font-semibold tracking-tight text-slate-100">
+                NiveshLens
+              </span>
             </Link>
-            <nav className="flex items-center gap-5 text-sm">
-              <Link href="/" className="text-[var(--ink)] hover:text-[var(--accent)]">
+            <nav className="flex shrink-0 items-center gap-4 text-sm">
+              <Link href="/" className="text-slate-400 transition hover:text-slate-100">
                 Portfolio
               </Link>
-              <Link href="/evals" className="text-[var(--muted)] hover:text-[var(--accent)]">
-                Evals
+              <Link
+                href="/evals"
+                className="rounded-full border border-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-emerald-400/40 hover:text-emerald-400"
+              >
+                Eval Proof
               </Link>
             </nav>
           </div>
         </header>
-        <main className="mx-auto max-w-5xl px-5 pb-24">{children}</main>
-        <footer className="border-t border-[var(--line)] px-5 py-8">
-          <div className="mx-auto max-w-5xl space-y-2 text-xs leading-relaxed text-[var(--muted)]">
+
+        <main className="mx-auto max-w-6xl px-4 pb-20 sm:px-6">{children}</main>
+
+        <footer className="border-t border-white/10 px-4 py-8 sm:px-6">
+          <div className="mx-auto max-w-6xl space-y-2 text-xs leading-relaxed text-slate-500">
             <p>
-              NiveshLens is a research and education tool. It is not a SEBI-registered investment adviser
-              and does not provide buy, sell or hold recommendations, target prices or return projections.
+              NiveshLens is a research and education tool. It is not a SEBI-registered investment adviser and
+              does not provide buy, sell or hold recommendations, target prices or return projections.
             </p>
             <p>
               Every quote is verified character-for-character against the NSE earnings-call transcript shown

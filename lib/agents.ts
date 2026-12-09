@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { callLLMWithFallback, type Provider } from "./llm";
 import { evaluateGuardrail, REFUSAL_TEXT } from "./guardrail";
-import { getDocument, manifestEntry, type DocumentMeta } from "./corpus";
+import { getDocument, type DocumentMeta } from "./corpus";
+import { isDatabaseUnavailable } from "./db";
 import { retrieve, type RetrievedChunk } from "./retrieval";
 import { buildExcerpts, normalize, verifyQuote, withExcerptIds, type VerifiedQuote } from "./verify";
 
@@ -33,9 +34,12 @@ const GROWTH_SYSTEM = `You extract positive business developments from an Indian
 
 Rules, all mandatory:
 1. Use ONLY the numbered excerpts provided. No outside knowledge, no memory of the company.
-2. "quote" must be a CONTIGUOUS, VERBATIM fragment copied character-for-character from ONE excerpt.
-   - Do not paraphrase, do not fix grammar, do not join two passages, never use "..." or "…".
-   - 40-400 characters. It must be findable by a plain text search.
+2. "quote" must be an EXACT, CONTIGUOUS, CHARACTER-FOR-CHARACTER substring copied from exactly ONE excerpt.
+   - Preserve the original spelling, punctuation, spacing and case. Do not correct grammar or tidy the text.
+   - Do not paraphrase, summarise, translate, merge two passages, or add any word of your own inside the quote.
+   - NEVER use ellipses ("..." or "…"), square-bracket edits, or quotation marks inside the quote.
+   - 40-300 characters. Pick the shortest span that still proves the claim.
+   - Before returning, search the excerpt text for your quote. If it is not an exact match, omit that bullet.
 3. "pageNumber" must be the page number printed in the header of the excerpt you copied from.
 4. "claim" is a neutral one-line restatement of what the quote says. No opinions.
 5. Return up to 3 items management actually described as improving/growing/expanding.
@@ -46,9 +50,12 @@ const RISK_SYSTEM = `You extract negative or cautionary business developments fr
 
 Rules, all mandatory:
 1. Use ONLY the numbered excerpts provided. No outside knowledge, no memory of the company.
-2. "quote" must be a CONTIGUOUS, VERBATIM fragment copied character-for-character from ONE excerpt.
-   - Do not paraphrase, do not fix grammar, do not join two passages, never use "..." or "…".
-   - 40-400 characters. It must be findable by a plain text search.
+2. "quote" must be an EXACT, CONTIGUOUS, CHARACTER-FOR-CHARACTER substring copied from exactly ONE excerpt.
+   - Preserve the original spelling, punctuation, spacing and case. Do not correct grammar or tidy the text.
+   - Do not paraphrase, summarise, translate, merge two passages, or add any word of your own inside the quote.
+   - NEVER use ellipses ("..." or "…"), square-bracket edits, or quotation marks inside the quote.
+   - 40-300 characters. Pick the shortest span that still proves the claim.
+   - Before returning, search the excerpt text for your quote. If it is not an exact match, omit that bullet.
 3. "pageNumber" must be the page number printed in the header of the excerpt you copied from.
 4. "claim" is a neutral one-line restatement of what the quote says. No opinions.
 5. Return up to 3 items management described as a pressure, decline, delay, cost increase, competitive threat or uncertainty.
@@ -144,11 +151,37 @@ export interface StockBrief {
   estProdCostInr: number;
 }
 
-export type StockBriefResult = StockBrief | { status: "unindexed"; ticker: string; reason: "etf" | "no_chunks" };
+export type StockBriefResult =
+  | StockBrief
+  | { status: "unindexed"; ticker: string; reason: "etf" | "no_chunks" }
+  | { status: "error"; ticker: string; detail: "database_unavailable" };
 
 /** ETF detection from the ticker alone, used before touching the corpus. */
 export function looksLikeEtf(ticker: string): boolean {
   return /ETF|BEES|GOLD|SILVER|LIQUID/i.test(ticker);
+}
+
+/**
+ * Context budget. The verifier compares against the full chunk, but the model
+ * only ever sees this trimmed window. Two agents run in parallel, so the cap is
+ * deliberately conservative: ~30,000 characters is roughly 7,500 input tokens,
+ * plus the short system/user instruction, comfortably under the ~8,000 budget.
+ */
+const MAX_CONTEXT_CHARS = 30_000;
+const MAX_CHUNK_CHARS = 6_000;
+
+function capChunks(chunks: Array<RetrievedChunk & { excerptId: string }>): Array<
+  RetrievedChunk & { excerptId: string }
+> {
+  const out: Array<RetrievedChunk & { excerptId: string }> = [];
+  let remaining = MAX_CONTEXT_CHARS;
+  for (const chunk of chunks) {
+    if (out.length >= 6 || remaining < 600) break;
+    const take = Math.min(chunk.content.length, MAX_CHUNK_CHARS, remaining);
+    out.push({ ...chunk, content: chunk.content.slice(0, take) });
+    remaining -= take + 120; // header + delimiters
+  }
+  return out;
 }
 
 async function runAgent(args: {
@@ -171,7 +204,8 @@ async function runAgent(args: {
     };
   }
 
-  const excerptText = buildExcerpts(args.chunks);
+  const contextChunks = capChunks(args.chunks);
+  const excerptText = buildExcerpts(contextChunks);
   const baseUser = `Company ticker: ${args.ticker}
 Excerpts (each block starts with [E<n>] ticker | page <n> | document title):
 
@@ -241,10 +275,18 @@ export async function generateStockBrief(tickerRaw: string): Promise<StockBriefR
   const ticker = tickerRaw.trim().toUpperCase();
   if (looksLikeEtf(ticker)) return { status: "unindexed", ticker, reason: "etf" };
 
-  const document = await getDocument(ticker).catch(() => null);
-  if (!document) return { status: "unindexed", ticker, reason: "no_chunks" };
-
-  const chunks = withExcerptIds(await retrieve(ticker, "business performance demand growth margins capacity competition risks", 8));
+  let document: DocumentMeta | null;
+  let chunks: Array<RetrievedChunk & { excerptId: string }>;
+  try {
+    document = await getDocument(ticker);
+    if (!document) return { status: "unindexed", ticker, reason: "no_chunks" };
+    chunks = withExcerptIds(
+      await retrieve(ticker, "business performance demand growth margins capacity competition risks", 6),
+    );
+  } catch (err) {
+    if (isDatabaseUnavailable(err)) return { status: "error", ticker, detail: "database_unavailable" };
+    throw err;
+  }
   if (chunks.length === 0) return { status: "unindexed", ticker, reason: "no_chunks" };
 
   const [growth, risk] = await Promise.all([
@@ -253,14 +295,14 @@ export async function generateStockBrief(tickerRaw: string): Promise<StockBriefR
       system: GROWTH_SYSTEM,
       query: "volume growth market share expansion capacity new products demand distribution margin improvement guidance positive",
       chunks,
-      k: 8,
+      k: 6,
     }),
     runAgent({
       ticker,
       system: RISK_SYSTEM,
       query: "margin pressure decline commodity inflation competitive intensity pricing discount delay risk uncertainty weak demand cost increase",
       chunks,
-      k: 8,
+      k: 6,
     }),
   ]);
 
@@ -292,7 +334,7 @@ export async function generateStockBrief(tickerRaw: string): Promise<StockBriefR
   };
 }
 
-export type AskStatus = "refused" | "answered" | "insufficient" | "not_indexed";
+export type AskStatus = "refused" | "answered" | "insufficient" | "not_indexed" | "error";
 
 export interface AskResult {
   status: AskStatus;
@@ -337,18 +379,33 @@ export async function askPortfolioQuestion(tickerRaw: string, question: string):
     };
   }
 
-  const doc = await getDocument(ticker).catch(() => null);
-  if (!doc) {
-    return {
-      status: "not_indexed",
-      ticker,
-      question,
-      answer: `No earnings-call transcript is indexed for ${ticker}, so there is nothing to quote. I will not answer from general knowledge.`,
-      citations: [],
-    };
+  let doc: DocumentMeta | null;
+  let chunks: Array<RetrievedChunk & { excerptId: string }>;
+  try {
+    doc = await getDocument(ticker);
+    if (!doc) {
+      return {
+        status: "not_indexed",
+        ticker,
+        question,
+        answer: `No earnings-call transcript is indexed for ${ticker}, so there is nothing to quote. I will not answer from general knowledge.`,
+        citations: [],
+      };
+    }
+    chunks = withExcerptIds(await retrieve(ticker, question, 6));
+  } catch (err) {
+    if (isDatabaseUnavailable(err)) {
+      return {
+        status: "error",
+        ticker,
+        question,
+        answer: "The transcript database is temporarily unavailable. Please retry shortly.",
+        citations: [],
+        detail: "database_unavailable",
+      };
+    }
+    throw err;
   }
-
-  const chunks = withExcerptIds(await retrieve(ticker, question, 6));
   if (chunks.length === 0) {
     return { status: "insufficient", ticker, question, answer: NOT_MENTIONED, citations: [] };
   }
@@ -365,11 +422,12 @@ export async function askPortfolioQuestion(tickerRaw: string, question: string):
     };
   }
 
+  const contextChunks = capChunks(chunks);
   const user = `Ticker: ${ticker}
 Question: ${question}
 
 Excerpts:
-${chunks.map((c) => `[E${c.excerptId.slice(1)}] page ${c.pageNumber}\n"""\n${c.content}\n"""`).join("\n\n")}
+${contextChunks.map((c) => `[E${c.excerptId.slice(1)}] page ${c.pageNumber}\n"""\n${c.content}\n"""`).join("\n\n")}
 
 Return JSON only: {"answer":"... [Page X] ...","citations":[{"quote":"...","pageNumber":1}]}`;
 

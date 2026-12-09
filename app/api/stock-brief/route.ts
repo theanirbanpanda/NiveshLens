@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { generateStockBrief } from "@/lib/agents";
 import { AllProvidersFailed } from "@/lib/llm";
+import { isDatabaseUnavailable } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,6 +22,18 @@ export async function POST(request: Request) {
 
   try {
     const brief = await generateStockBrief(ticker);
+    if (brief.status === "error") {
+      return NextResponse.json(
+        {
+          status: "error",
+          error: "DATABASE_UNAVAILABLE",
+          detail: "database_unavailable",
+          message:
+            "The transcript database is temporarily unavailable, so no brief can be verified right now. Retry in a moment.",
+        },
+        { status: 503 },
+      );
+    }
     if (brief.status === "unindexed") {
       return NextResponse.json(
         {
@@ -36,6 +49,17 @@ export async function POST(request: Request) {
     }
     return NextResponse.json(brief);
   } catch (err) {
+    if (isDatabaseUnavailable(err)) {
+      return NextResponse.json(
+        {
+          status: "error",
+          error: "DATABASE_UNAVAILABLE",
+          detail: "database_unavailable",
+          message: "The transcript database is temporarily unavailable. Retry in a moment.",
+        },
+        { status: 503 },
+      );
+    }
     if (err instanceof AllProvidersFailed) {
       return NextResponse.json(
         {

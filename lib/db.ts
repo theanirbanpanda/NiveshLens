@@ -20,10 +20,34 @@ export function pool(): Pool {
   return globalForPg.__nlPool;
 }
 
+/** Raised for any Postgres/network failure so callers can return HTTP 503. */
+export class DatabaseUnavailableError extends Error {
+  readonly detail = "database_unavailable";
+  constructor(cause?: unknown) {
+    super("database_unavailable");
+    this.name = "DatabaseUnavailableError";
+    this.cause = cause;
+  }
+}
+
+export function isDatabaseUnavailable(err: unknown): boolean {
+  return err instanceof DatabaseUnavailableError;
+}
+
 export async function query<T>(
   text: string,
   values: unknown[] = [],
 ): Promise<T[]> {
-  const res = await pool().query(text, values);
-  return res.rows as T[];
+  try {
+    const res = await pool().query(text, values);
+    return res.rows as T[];
+  } catch (err) {
+    // Do not let a network/Postgres failure masquerade as an empty result.
+    throw new DatabaseUnavailableError(err);
+  }
+}
+
+/** Fail-fast connectivity probe used before long jobs such as the eval. */
+export async function pingDatabase(): Promise<void> {
+  await query(`select 1 as ok`);
 }

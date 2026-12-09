@@ -127,7 +127,9 @@
         "sales"
       ],
       "expectedPages": [
-        7
+        7,
+        17,
+        20
       ]
     },
     {

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { askPortfolioQuestion } from "@/lib/agents";
 import { AllProvidersFailed } from "@/lib/llm";
+import { isDatabaseUnavailable } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,9 +30,32 @@ export async function POST(request: Request) {
 
   try {
     const result = await askPortfolioQuestion(ticker, question);
-    const status = result.status === "not_indexed" ? 404 : result.status === "refused" ? 403 : 200;
+    if (result.status === "error") {
+      return NextResponse.json(
+        {
+          status: "error",
+          error: "DATABASE_UNAVAILABLE",
+          detail: "database_unavailable",
+          message: "The transcript database is temporarily unavailable, so this answer is withheld. Retry in a moment.",
+        },
+        { status: 503 },
+      );
+    }
+    const status =
+      result.status === "not_indexed" ? 404 : result.status === "refused" ? 403 : 200;
     return NextResponse.json(result, { status });
   } catch (err) {
+    if (isDatabaseUnavailable(err)) {
+      return NextResponse.json(
+        {
+          status: "error",
+          error: "DATABASE_UNAVAILABLE",
+          detail: "database_unavailable",
+          message: "The transcript database is temporarily unavailable. Retry in a moment.",
+        },
+        { status: 503 },
+      );
+    }
     if (err instanceof AllProvidersFailed) {
       return NextResponse.json(
         {

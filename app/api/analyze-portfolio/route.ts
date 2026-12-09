@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { parsePortfolioFile, type ColumnKey } from "@/lib/parser";
 import { computeHoldings, computeRisk, reconcile } from "@/lib/riskEngine";
 import { indexedTickers } from "@/lib/corpus";
+import { isDatabaseUnavailable } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -93,13 +94,25 @@ export async function POST(request: Request) {
     );
   }
 
-  // The portfolio maths must succeed even if the corpus is unreachable, so a
-  // database error downgrades to "nothing indexed" rather than a failed upload.
-  let indexed = new Set<string>();
+  // Never badge every holding "unindexed" because Postgres was unreachable.
+  // The UI shows an honest retry banner instead.
+  let indexed: Set<string>;
   try {
     indexed = await indexedTickers();
-  } catch {
-    indexed = new Set<string>();
+  } catch (err) {
+    if (isDatabaseUnavailable(err)) {
+      return NextResponse.json(
+        {
+          status: "error",
+          error: "DATABASE_UNAVAILABLE",
+          detail: "database_unavailable",
+          message:
+            "Your file was read, but the transcript database is unavailable, so earnings-radar status cannot be verified. Retry in a moment.",
+        },
+        { status: 503 },
+      );
+    }
+    throw err;
   }
 
   const unindexed = parsed.holdings

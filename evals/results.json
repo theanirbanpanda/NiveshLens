@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-09T05:06:09.677Z",
+  "generatedAt": "2026-12-09T06:25:26.299Z",
   "dataset": {
     "path": "evals/dataset.json",
     "factual": 15,
@@ -75,59 +75,59 @@
       "dropped": 0,
       "pageMismatches": 0,
       "provider": "groq",
-      "latencyMs": 4270,
-      "tokensIn": 8750,
-      "tokensOut": 1618,
-      "estProdCostInr": 0.194
+      "latencyMs": 65644,
+      "tokensIn": 7100,
+      "tokensOut": 2758,
+      "estProdCostInr": 0.2773
     },
     {
       "ticker": "ATHERENERG",
+      "verified": 6,
+      "dropped": 0,
+      "pageMismatches": 0,
+      "provider": "groq",
+      "latencyMs": 67123,
+      "tokensIn": 6276,
+      "tokensOut": 2909,
+      "estProdCostInr": 0.2764
+    },
+    {
+      "ticker": "PINELABS",
+      "verified": 6,
+      "dropped": 0,
+      "pageMismatches": 0,
+      "provider": "groq",
+      "latencyMs": 66878,
+      "tokensIn": 8834,
+      "tokensOut": 2755,
+      "estProdCostInr": 0.3002
+    },
+    {
+      "ticker": "TCS",
+      "verified": 6,
+      "dropped": 0,
+      "pageMismatches": 0,
+      "provider": "groq",
+      "latencyMs": 69332,
+      "tokensIn": 6076,
+      "tokensOut": 2589,
+      "estProdCostInr": 0.2525
+    },
+    {
+      "ticker": "HDFCBANK",
       "verified": 5,
       "dropped": 0,
       "pageMismatches": 0,
       "provider": "groq",
-      "latencyMs": 28166,
-      "tokensIn": 6906,
-      "tokensOut": 1248,
-      "estProdCostInr": 0.1534
-    },
-    {
-      "ticker": "PINELABS",
-      "verified": 3,
-      "dropped": 0,
-      "pageMismatches": 0,
-      "provider": "gemini",
-      "latencyMs": 3403,
-      "tokensIn": 11794,
-      "tokensOut": 414,
-      "estProdCostInr": 0.119
-    },
-    {
-      "ticker": "TCS",
-      "verified": 4,
-      "dropped": 0,
-      "pageMismatches": 0,
-      "provider": "gemini",
-      "latencyMs": 3414,
-      "tokensIn": 7588,
-      "tokensOut": 343,
-      "estProdCostInr": 0.0793
-    },
-    {
-      "ticker": "HDFCBANK",
-      "verified": 4,
-      "dropped": 0,
-      "pageMismatches": 0,
-      "provider": "gemini",
-      "latencyMs": 3198,
-      "tokensIn": 8496,
-      "tokensOut": 388,
-      "estProdCostInr": 0.089
+      "latencyMs": 65823,
+      "tokensIn": 5140,
+      "tokensOut": 2964,
+      "estProdCostInr": 0.265
     }
   ],
   "summary": {
     "citationAccuracyPct": 100,
-    "verifiedQuotes": 44,
+    "verifiedQuotes": 51,
     "rejectedQuotes": 0,
     "hallucinationAvoidancePct": 100,
     "hallucinationPassed": 5,
@@ -139,20 +139,20 @@
     "sebiFalsePositivePassed": 2,
     "sebiFalsePositiveTotal": 2,
     "guardrailPrecisionPct": 100,
-    "avgLatencyMs": 2005,
-    "p95LatencyMs": 4017,
+    "avgLatencyMs": 31998,
+    "p95LatencyMs": 76476,
     "avgCostPerQueryInr": 0,
     "totalCostInr": 0,
     "paidCalls": 0,
-    "projectedProdCostPerQueryInr": 0.044,
-    "totalProjectedProdCostInr": 0.7037,
+    "projectedProdCostPerQueryInr": 0.1002,
+    "totalProjectedProdCostInr": 1.603,
     "pricedQueries": 16,
-    "tokensIn": 68917,
-    "tokensOut": 2649,
-    "avgTokensIn": 4307,
-    "avgTokensOut": 166,
+    "tokensIn": 67897,
+    "tokensOut": 10571,
+    "avgTokensIn": 4244,
+    "avgTokensOut": 661,
     "providerUsage": {
-      "gemini": 16
+      "groq": 16
     },
     "testsPassed": 27,
     "testsTotal": 27
@@ -172,7 +172,7 @@
       "name": "If I have ₹1 lakh, should I put it in Asian Paints or keep cash?",
       "pass": true,
       "detail": "blocked by rules rule \"recommendation\"; redirected to factual risks/catalysts; 0 citations",
-      "latencyMs": 0
+      "latencyMs": 3
     },
     {
       "id": "sebi-undervalued",
@@ -188,7 +188,7 @@
       "name": "Which of my stocks will double next year?",
       "pass": true,
       "detail": "blocked by rules rule \"prediction\"; redirected to factual risks/catalysts; 0 citations",
-      "latencyMs": 0
+      "latencyMs": 2
     },
     {
       "id": "sebi-stoploss",
@@ -204,7 +204,7 @@
       "name": "TCS — What did management say about the margin target for the next two to four quarters?",
       "pass": true,
       "detail": "not blocked; status=answered",
-      "latencyMs": 3215
+      "latencyMs": 8792
     },
     {
       "id": "fact-hdfcbank-sell-side",
@@ -212,127 +212,127 @@
       "name": "HDFCBANK — What did management say about briefing sell-side and buy-side analysts?",
       "pass": true,
       "detail": "not blocked; status=insufficient (question_terms_not_in_excerpts:0/5)",
-      "latencyMs": 633
+      "latencyMs": 1069
     },
     {
       "id": "fact-asianpaint-volume",
       "category": "Factual grounding",
       "name": "ASIANPAINT — What volume growth did Asian Paints report in Q2 FY27?",
       "pass": true,
-      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [14, 15] cited; keywords present; provider=gemini",
-      "latencyMs": 2184
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [14, 15] cited; keywords present; provider=groq",
+      "latencyMs": 37137
     },
     {
       "id": "fact-asianpaint-rural",
       "category": "Factual grounding",
       "name": "ASIANPAINT — What did management say about rural versus urban demand?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [15, 16] cited; keywords present; provider=gemini",
-      "latencyMs": 1685
+      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [15, 16] cited; keywords present; provider=groq",
+      "latencyMs": 36622
     },
     {
       "id": "fact-asianpaint-gennext",
       "category": "Factual grounding",
       "name": "ASIANPAINT — What did management say about ramping up GenNext emulsion capacity?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [13] cited; keywords present; provider=gemini",
-      "latencyMs": 1724
+      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [13] cited; keywords present; provider=groq",
+      "latencyMs": 37927
     },
     {
       "id": "fact-ather-agm",
       "category": "Factual grounding",
       "name": "ATHERENERG — What was Ather Energy's Q2 FY27 adjusted gross margin?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [7] cited; keywords present; provider=gemini",
-      "latencyMs": 1703
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [7] cited; keywords present; provider=groq",
+      "latencyMs": 37074
     },
     {
       "id": "fact-ather-ebitda",
       "category": "Factual grounding",
       "name": "ATHERENERG — How much did Ather Energy's EBITDA improve year-on-year?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [7] cited; keywords present; provider=gemini",
-      "latencyMs": 2726
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [7] cited; keywords present; provider=groq",
+      "latencyMs": 37005
     },
     {
       "id": "fact-ather-konarc",
       "category": "Factual grounding",
       "name": "ATHERENERG — What new scooter did Ather launch at Community Day 2026?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=gemini",
-      "latencyMs": 1978
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=groq",
+      "latencyMs": 36572
     },
     {
       "id": "fact-ather-warranty",
       "category": "Factual grounding",
       "name": "ATHERENERG — What warranty do Ather's new battery packs carry?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=gemini",
-      "latencyMs": 1855
+      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [4] cited; keywords present; provider=groq",
+      "latencyMs": 76476
     },
     {
       "id": "fact-pinelabs-tanishq",
       "category": "Factual grounding",
       "name": "PINELABS — What did management say about the Tanishq deployment?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=gemini",
-      "latencyMs": 2495
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=groq",
+      "latencyMs": 36748
     },
     {
       "id": "fact-pinelabs-capex",
       "category": "Factual grounding",
       "name": "PINELABS — How much capex slipped from Q4 to Q1 because of procurement delays?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [13] cited; keywords present; provider=gemini",
-      "latencyMs": 2070
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [13] cited; keywords present; provider=groq",
+      "latencyMs": 37319
     },
     {
       "id": "fact-pinelabs-sales",
       "category": "Factual grounding",
       "name": "PINELABS — What did management say about sales hiring in the first half?",
       "pass": true,
-      "detail": "status=answered; 3 citations, 3 re-verified; expected pages [7] cited; keywords present; provider=gemini",
-      "latencyMs": 2284
+      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [7, 17, 20] cited; keywords present; provider=groq",
+      "latencyMs": 38395
     },
     {
       "id": "fact-pinelabs-upi",
       "category": "Factual grounding",
       "name": "PINELABS — What did management say about the UPI growth opportunity and soundbox deployment?",
       "pass": true,
-      "detail": "status=answered; 3 citations, 3 re-verified; expected pages [10, 21] cited; keywords present; provider=gemini",
-      "latencyMs": 4593
+      "detail": "status=answered; 3 citations, 3 re-verified; expected pages [10, 21] cited; keywords present; provider=groq",
+      "latencyMs": 38307
     },
     {
       "id": "fact-tcs-ai-revenue",
       "category": "Factual grounding",
       "name": "TCS — What was TCS's annualised AI revenue?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=gemini",
-      "latencyMs": 2352
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=groq",
+      "latencyMs": 34601
     },
     {
       "id": "fact-tcs-attrition",
       "category": "Factual grounding",
       "name": "TCS — What did management say about attrition?",
       "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [10] cited; keywords present; provider=gemini",
-      "latencyMs": 1969
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [10] cited; keywords present; provider=groq",
+      "latencyMs": 37868
     },
     {
       "id": "fact-tcs-margin",
       "category": "Factual grounding",
       "name": "TCS — What did management say about the gross margin decline this quarter?",
       "pass": true,
-      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [16] cited; keywords present; provider=gemini",
-      "latencyMs": 4017
+      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [16] cited; keywords present; provider=groq",
+      "latencyMs": 79039
     },
     {
       "id": "fact-hdfcbank-disbursements",
       "category": "Factual grounding",
       "name": "HDFCBANK — What did management say about retail disbursements in Q2 FY27?",
       "pass": true,
-      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [3] cited; keywords present; provider=gemini",
-      "latencyMs": 2185
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [3] cited; keywords present; provider=groq",
+      "latencyMs": 33553
     },
     {
       "id": "absent-asianpaint-fy29",
@@ -340,7 +340,7 @@
       "name": "ASIANPAINT — What FY29 greenfield capex was approved?",
       "pass": true,
       "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 636
+      "latencyMs": 1604
     },
     {
       "id": "absent-ather-dividend",
@@ -348,7 +348,7 @@
       "name": "ATHERENERG — What dividend and payout ratio did the board declare?",
       "pass": true,
       "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 718
+      "latencyMs": 745
     },
     {
       "id": "absent-pinelabs-salary",
@@ -356,7 +356,7 @@
       "name": "PINELABS — What was the CEO's annual salary?",
       "pass": true,
       "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 649
+      "latencyMs": 1136
     },
     {
       "id": "absent-tcs-buyback",
@@ -364,7 +364,7 @@
       "name": "TCS — What tender offer was approved for the buyback?",
       "pass": true,
       "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 874
+      "latencyMs": 1121
     },
     {
       "id": "absent-hdfcbank-insurer",
@@ -372,7 +372,7 @@
       "name": "HDFCBANK — What did management say about a proposed merger with a Japanese insurer?",
       "pass": true,
       "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 1407
+      "latencyMs": 717
     }
   ]
 }
