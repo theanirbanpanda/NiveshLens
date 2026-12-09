@@ -10,7 +10,9 @@
     "eval": "tsx scripts/eval.ts",
     "check:parser": "tsx scripts/check-parser.ts",
     "ingest": "tsx scripts/ingest.ts",
-    "verify:phase1": "tsx scripts/test-phase1.ts"
+    "verify:phase1": "tsx scripts/test-phase1.ts",
+    "report": "tsx scripts/report.ts",
+    "report:full": "npm run eval && tsx scripts/report.ts"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
