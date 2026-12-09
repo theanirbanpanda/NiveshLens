@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { ColumnKey } from "@/lib/parser";
 import type { HoldingComputed, HoldingsFileMeta, RiskReport } from "@/lib/types";
 
 /* ------------------------------------------------------------------ types */
@@ -106,18 +107,25 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [openTicker, setOpenTicker] = useState<string | null>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  async function analyze(file: File) {
+  async function analyze(
+    file: File,
+    controls?: { sheet?: string; mapping?: Partial<Record<ColumnKey, string>> },
+  ) {
     setBusy(true);
     setError(null);
     setOpenTicker(null);
     try {
       const form = new FormData();
       form.append("file", file);
+      if (controls?.sheet) form.append("sheet", controls.sheet);
+      if (controls?.mapping) form.append("mapping", JSON.stringify(controls.mapping));
       const res = await fetch("/api/analyze-portfolio", { method: "POST", body: form });
       const json = (await res.json()) as AnalyzeResponse & { error?: string };
       if (!res.ok) throw new Error(json.error ?? "Could not analyse this file.");
+      setPendingFile(file);
       setData(json);
     } catch (err) {
       setData(null);
@@ -178,7 +186,7 @@ export default function HomePage() {
           <input
             ref={inputRef}
             type="file"
-            accept=".xlsx"
+            accept=".xlsx,.csv"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -186,9 +194,10 @@ export default function HomePage() {
               e.target.value = "";
             }}
           />
-          <p className="text-sm font-medium">Drop your Zerodha holdings .xlsx here</p>
+          <p className="text-sm font-medium">Drop a holdings .xlsx or .csv here</p>
           <p className="mt-1 text-xs text-[var(--muted)]">
-            Console → Portfolio → Holdings → Download. The file is parsed in memory and never stored.
+            Zerodha exports work immediately. Any other broker file is auto-mapped, and you get a one-click
+            column confirmation before the maths runs. Files are parsed in memory and never stored.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
             <button
@@ -214,8 +223,116 @@ export default function HomePage() {
         )}
       </section>
 
+      {data && data.meta.autoMapped && pendingFile && (
+        <ConfirmColumns
+          key={`${data.meta.sheetName}:${data.meta.mappingSource}`}
+          data={data}
+          busy={busy}
+          onConfirm={(mapping) => void analyze(pendingFile, { sheet: data.meta.sheetName, mapping })}
+          onDismiss={() => setData({ ...data, meta: { ...data.meta, autoMapped: false } })}
+        />
+      )}
+
       {data && <Report data={data} openTicker={openTicker} setOpenTicker={setOpenTicker} />}
     </div>
+  );
+}
+
+/* ------------------------------------------------------ confirm columns */
+
+const CONFIRM_FIELDS: Array<{ key: ColumnKey; label: string; required: boolean }> = [
+  { key: "symbol", label: "Symbol / company", required: true },
+  { key: "qty", label: "Quantity", required: true },
+  { key: "avgPrice", label: "Average buy price", required: false },
+  { key: "ltp", label: "Current price", required: false },
+  { key: "investedValue", label: "Invested value", required: false },
+  { key: "currentValue", label: "Current value", required: false },
+  { key: "sector", label: "Sector", required: false },
+  { key: "isin", label: "ISIN", required: false },
+];
+
+function ConfirmColumns({
+  data,
+  busy,
+  onConfirm,
+  onDismiss,
+}: {
+  data: AnalyzeResponse;
+  busy: boolean;
+  onConfirm: (mapping: Partial<Record<ColumnKey, string>>) => void;
+  onDismiss: () => void;
+}) {
+  const headers = data.meta.headers ?? [];
+  const [mapping, setMapping] = useState<Partial<Record<ColumnKey, string>>>(data.meta.mapping ?? {});
+
+  const pricePairOk =
+    (mapping.avgPrice && mapping.ltp) || (mapping.investedValue && mapping.currentValue);
+  const canConfirm = Boolean(mapping.symbol && mapping.qty && pricePairOk && !busy);
+
+  return (
+    <section className="mx-auto mt-6 max-w-3xl rounded-2xl border border-[var(--warn)]/30 bg-[var(--warn-soft)]/50 px-5 py-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold">Confirm columns</p>
+          <p className="mt-1 text-xs text-[var(--muted)]">
+            This file is not a Zerodha export. Columns were auto-mapped from “{data.meta.sheetName}” — check them
+            before trusting the numbers.{" "}
+            {data.meta.mappingSource === "model"
+              ? "Only the header row and value shapes (no cell contents) were sent to the model to infer the mapping."
+              : "Nothing is sent to a model; this preview stays in your browser."}
+          </p>
+        </div>
+        <button
+          onClick={onDismiss}
+          className="rounded-lg border border-[var(--line)] bg-white px-3 py-1.5 text-xs font-medium transition hover:border-slate-400"
+        >
+          Looks right
+        </button>
+      </div>
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {CONFIRM_FIELDS.map((field) => (
+          <label key={field.key} className="block text-[11px] font-medium text-[var(--muted)]">
+            {field.label}
+            {field.required ? <span className="text-[var(--loss)]"> *</span> : null}
+            <select
+              value={mapping[field.key] ?? ""}
+              onChange={(e) =>
+                setMapping((prev) => {
+                  const next = { ...prev };
+                  if (e.target.value) next[field.key] = e.target.value;
+                  else delete next[field.key];
+                  return next;
+                })
+              }
+              className="mt-1 w-full rounded-lg border border-[var(--line)] bg-white px-2 py-1.5 text-xs text-[var(--ink)]"
+            >
+              <option value="">— not in this file —</option>
+              {headers.map((h) => (
+                <option key={h} value={h}>
+                  {h}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button
+          onClick={() => onConfirm(mapping)}
+          disabled={!canConfirm}
+          className="rounded-xl bg-[var(--ink)] px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-50"
+        >
+          {busy ? "Recomputing…" : "Confirm Columns"}
+        </button>
+        <span className="text-[11px] text-[var(--muted)]">
+          {canConfirm
+            ? "Required: symbol, quantity, and either (avg price + current price) or (invested + current value)."
+            : "Pick symbol, quantity and a price pair to enable confirmation."}
+        </span>
+      </div>
+    </section>
   );
 }
 
@@ -243,7 +360,7 @@ function Report({
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--muted)]">
         <span>
           Parsed <strong className="text-[var(--ink)]">“{meta.sheetName}”</strong> sheet · {meta.rowCount} holdings
-          · Zerodha export
+          · {meta.mappingSource === "zerodha" ? "Zerodha export" : `${meta.format.toUpperCase()} · ${meta.mappingSource} mapping`}
         </span>
         <span
           className={`rounded-full px-2.5 py-1 ${
@@ -283,10 +400,11 @@ function Report({
             {risk.concentration.topSectorWeightPct.toFixed(1)}%
           </p>
           <p className="mt-1 truncate text-xs text-[var(--muted)]" title={risk.concentration.topSector}>
-            {risk.concentration.topSector} · {risk.concentration.band}
+            {risk.concentration.topSector} · {risk.concentration.band} · of equity
           </p>
           <p className="mt-1 text-[11px] text-[var(--muted)]">
-            Top 2 stocks {risk.concentration.top2StockConcentrationPct.toFixed(1)}%
+            {risk.concentration.topSectorWeightOfPortfolioPct.toFixed(1)}% of total portfolio · top 2 stocks{" "}
+            {risk.concentration.top2StockConcentrationPct.toFixed(1)}%
           </p>
         </Card>
 
@@ -295,8 +413,8 @@ function Report({
             −{money.format(risk.stress15Pct.lossInr)}
           </p>
           <p className="mt-1 text-xs text-[var(--muted)]">
-            {risk.stress15Pct.lossPctOfPortfolio.toFixed(2)}% of portfolio value · all sectors −15% would be −
-            {money.format(risk.stress15Pct.allSectorsLossInr)}
+            {risk.stress15Pct.lossPctOfPortfolio.toFixed(2)}% of <strong>total</strong> portfolio value (ETFs
+            included) · all equity sectors −15% would be −{money.format(risk.stress15Pct.allSectorsLossInr)}
           </p>
         </Card>
       </section>
@@ -309,13 +427,20 @@ function Report({
             {risk.sectors.length} sectors · HHI {risk.concentration.hhi.toFixed(3)} · ETFs excluded
           </span>
         </div>
+        <p className="mt-1 text-[11px] text-[var(--muted)]">
+          Sector % is a share of <strong>equity only</strong>. Stress ₹ loss is a share of <strong>total</strong>{" "}
+          portfolio value (equity {risk.denominators.equitySharePct.toFixed(1)}% · ETFs{" "}
+          {risk.denominators.etfSharePct.toFixed(1)}%).
+        </p>
 
         <div className="mt-4 flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
           {risk.sectors.map((s) => (
             <div
               key={s.sector}
-              title={`${s.sector}: ${s.weightPct.toFixed(2)}%`}
-              style={{ width: `${s.weightPct}%`, backgroundColor: colorFor(s.sector) }}
+              title={`${s.sector}: ${s.weightOfEquityPct.toFixed(2)}% of equity · ${s.weightOfPortfolioPct.toFixed(
+                2,
+              )}% of total`}
+              style={{ width: `${s.weightOfEquityPct}%`, backgroundColor: colorFor(s.sector) }}
             />
           ))}
         </div>
@@ -333,7 +458,8 @@ function Report({
                   <span className="truncate">{s.sector}</span>
                 </span>
                 <span className="shrink-0 text-[var(--muted)] tnum">
-                  {s.weightPct.toFixed(2)}% · −{money.format(stress?.lossInr ?? 0)} @ −15%
+                  {s.weightOfEquityPct.toFixed(2)}% eq · {s.weightOfPortfolioPct.toFixed(2)}% total · −
+                  {money.format(stress?.lossInr ?? 0)} @ −15%
                 </span>
               </li>
             );
@@ -346,6 +472,7 @@ function Report({
               {s.sentence}
             </p>
           ))}
+          <p className="pt-1 text-[11px] leading-relaxed text-[var(--muted)]">{risk.denominators.note}</p>
         </div>
 
         {risk.flags.length > 0 && (

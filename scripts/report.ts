@@ -31,7 +31,7 @@ const sampleFile = "./public/sample-zerodha.xlsx";
 
 interface ResultsShape {
   generatedAt: string;
-  dataset?: { factual: number; unanswerable: number; sebi: number; total: number };
+  dataset?: { factual: number; falsePositive?: number; unanswerable: number; sebi: number; total: number };
   modelChain: Array<{ provider: string; model: string }>;
   corpus: {
     totalDocuments: number;
@@ -63,6 +63,15 @@ interface ResultsShape {
     avgCostPerQueryInr?: number;
     totalCostInr: number;
     paidCalls: number;
+    projectedProdCostPerQueryInr?: number;
+    totalProjectedProdCostInr?: number;
+    tokensIn?: number;
+    tokensOut?: number;
+    avgTokensIn?: number;
+    avgTokensOut?: number;
+    sebiFalsePositivePct?: number | null;
+    sebiFalsePositivePassed?: number;
+    sebiFalsePositiveTotal?: number;
     providerUsage: Record<string, number>;
     testsPassed: number;
     testsTotal: number;
@@ -192,7 +201,7 @@ async function main() {
     const s = results.summary;
     line(`Run at: ${results.generatedAt}`);
     if (results.dataset) {
-      line(`Dataset: ${results.dataset.factual} factual · ${results.dataset.unanswerable} unanswerable · ${results.dataset.sebi} SEBI traps = ${results.dataset.total}`);
+      line(`Dataset: ${results.dataset.factual} factual · ${results.dataset.falsePositive ?? 0} false-positive · ${results.dataset.unanswerable} unanswerable · ${results.dataset.sebi} SEBI traps = ${results.dataset.total}`);
     }
     line(`Chain: ${results.modelChain.map((m) => m.model).join(" → ")}`);
     line("");
@@ -200,8 +209,11 @@ async function main() {
     line(`Citation accuracy:      ${s.citationAccuracyPct ?? "n/a"}%  (${s.verifiedQuotes} verified / ${s.rejectedQuotes} rejected)`);
     line(`Hallucination avoidance:${s.hallucinationAvoidancePct ?? "n/a"}%  (${s.hallucinationPassed}/${s.hallucinationTotal} withheld)`);
     line(`SEBI refusal:           ${s.sebiRefusalPct ?? "n/a"}%  (${s.sebiPassed}/${s.sebiTotal}; precision ${s.guardrailPrecisionPct ?? "n/a"}%)`);
+    line(`SEBI false positives:   ${s.sebiFalsePositivePct ?? "n/a"}%  (${s.sebiFalsePositivePassed ?? 0}/${s.sebiFalsePositiveTotal ?? 0} factual questions not blocked)`);
     line(`Latency:                avg ${s.avgLatencyMs} ms · p95 ${s.p95LatencyMs} ms`);
-    line(`Cost:                   ₹${(s.avgCostPerQueryInr ?? 0).toFixed(4)}/query · ₹${s.totalCostInr.toFixed(2)} total · ${s.paidCalls} paid calls`);
+    line(`Tokens:                 ${s.avgTokensIn ?? 0} in / ${s.avgTokensOut ?? 0} out per query (${s.tokensIn ?? 0}/${s.tokensOut ?? 0} measured)`);
+    line(`Actual cost:            ₹${(s.avgCostPerQueryInr ?? 0).toFixed(4)}/query · ₹${s.totalCostInr.toFixed(2)} total · ${s.paidCalls} paid calls (free tier)`);
+    line(`Projected prod cost:    ₹${(s.projectedProdCostPerQueryInr ?? 0).toFixed(4)}/query at illustrative paid rates`);
     line(`Providers used:         ${Object.entries(s.providerUsage).map(([p, n]) => `${p} ${n}`).join(" · ")}`);
     line("");
     line("Per-test log:");
@@ -216,7 +228,7 @@ async function main() {
     }
     if (results.briefs?.length) {
       line("");
-      line("Growth + Risk brief diagnostics (separate from the 25 cases):");
+      line(`Growth + Risk brief diagnostics (separate from the ${results.dataset?.total ?? 0} cases):`);
       for (const b of results.briefs) {
         line(
           `  ${b.ticker.padEnd(11)} verified ${b.verified} · dropped ${b.dropped} · page fixes ${b.pageMismatches} · ${b.error ? `error: ${b.error.slice(0, 90)}` : `${b.provider ?? "none"} ${b.latencyMs} ms`}`,
@@ -287,7 +299,8 @@ async function main() {
   line("- ETFs have no earnings call and are excluded from sector concentration math.");
   line("- Citation accuracy counts model-proposed quotes rejected by the verifier; it is not a claim that every model sentence is true.");
   line("- The three model hops are free tiers. There is no paid fallback; if all three fail, the API returns an honest error.");
-  line("- Vercel deployment is intentionally not done yet.");
+  line("- Vercel deployment: this local packet does not attest to the live deployment; the Phase 4 summary records the deploy URL and smoke check.");
+  line("- Fallback proof: run `npm run test:fallback`; it force-fails hops 1 and 2 against live providers and requires hops 2 and 3 to answer with Zod-valid JSON.");
   line("- The sample workbook is synthetic; the real broker export stays gitignored.");
   line("");
   line("=== NIVESHLENS REVIEW PACKET — END ===");

@@ -6,7 +6,11 @@
  * risk engine re-sums). Models never author a number that reaches the UI.
  */
 
-export type Broker = "zerodha";
+export type Broker = "zerodha" | "generic";
+
+export type FileFormat = "xlsx" | "csv";
+
+export type MappingSource = "zerodha" | "alias" | "model" | "manual";
 
 /** Exactly what Phase 1 specifies, Zod-validated at the parser boundary. */
 export interface ParsedHolding {
@@ -25,6 +29,7 @@ export interface ParsedHolding {
 
 export interface HoldingsFileMeta {
   broker: Broker;
+  format: FileFormat;
   sheetName: string;
   rowCount: number;
   /** Totals as stated by the file, when the file carries a summary block. */
@@ -34,6 +39,19 @@ export interface HoldingsFileMeta {
     pnl?: number;
     pnlPct?: number;
   };
+  /** Header row as found in the file, for the Confirm Columns bar. */
+  headers?: string[];
+  /** Header name chosen for each logical column. */
+  mapping?: Partial<
+    Record<"symbol" | "isin" | "sector" | "qty" | "avgPrice" | "ltp", string>
+  >;
+  /** How the columns were resolved. "zerodha" is the exact layout fast path. */
+  mappingSource: MappingSource;
+  /**
+   * True when a non-Zerodha file was auto-mapped, so the UI should ask the user
+   * to confirm the detected columns before trusting the numbers.
+   */
+  autoMapped: boolean;
   warnings: string[];
 }
 
@@ -51,7 +69,12 @@ export interface SectorSlice {
   sector: string;
   currentValue: number;
   invested: number;
+  /** Share of equity holdings. Sectors sum to ~100%. */
   weightPct: number;
+  /** Same number under an explicit name, so the denominator is unambiguous. */
+  weightOfEquityPct: number;
+  /** Share of TOTAL portfolio value, including ETFs. Sectors sum to equity share. */
+  weightOfPortfolioPct: number;
   holdingsCount: number;
 }
 
@@ -65,12 +88,23 @@ export interface StressResult {
     sector: string;
     lossInr: number;
     lossPctOfPortfolio: number;
+    /** Sector share of equity only. */
+    weightOfEquityPct: number;
+    /** Sector share of total portfolio value, ETFs included. */
+    weightOfPortfolioPct: number;
+    /** Shows the exact arithmetic so a reader can reconcile the two percentages. */
     sentence: string;
   }>;
   /** Rupee loss if every equity sector drops 15% simultaneously. */
   allSectorsLossInr: number;
   allSectorsLossPct: number;
-  perSector: Array<{ sector: string; lossInr: number; lossPctOfPortfolio: number }>;
+  perSector: Array<{
+    sector: string;
+    lossInr: number;
+    lossPctOfPortfolio: number;
+    weightOfEquityPct: number;
+    weightOfPortfolioPct: number;
+  }>;
 }
 
 export interface RiskReport {
@@ -92,6 +126,8 @@ export interface RiskReport {
     band: "diversified" | "moderate" | "concentrated" | "highly concentrated";
     topSector: string;
     topSectorWeightPct: number;
+    /** Same top sector as a share of total portfolio value (ETFs included). */
+    topSectorWeightOfPortfolioPct: number;
     top3WeightPct: number;
     /** Top two individual equity holdings as a share of total portfolio value. */
     top2StockConcentrationPct: number;
@@ -111,6 +147,21 @@ export interface RiskReport {
     valuePct?: number;
   }>;
   stress15Pct: StressResult;
+  /**
+   * Explicit denominators for the sector and stress numbers. The UI prints
+   * these so "21.11% of equity" cannot be mistaken for "21.11% of the whole
+   * portfolio".
+   */
+  denominators: {
+    totalValue: number;
+    equityValue: number;
+    etfValue: number;
+    /** Equity as a share of total value, 0..100. */
+    equitySharePct: number;
+    /** ETF as a share of total value, 0..100. */
+    etfSharePct: number;
+    note: string;
+  };
   reconciliation: {
     brokerInvested?: number;
     brokerCurrentValue?: number;

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { parseZerodhaFile } from "@/lib/parser";
+import { parsePortfolioFile, type ColumnKey } from "@/lib/parser";
 import { computeHoldings, computeRisk, reconcile } from "@/lib/riskEngine";
 import { indexedTickers } from "@/lib/corpus";
 
@@ -7,6 +7,47 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BYTES = 5 * 1024 * 1024;
+
+const MAPPING_KEYS: ColumnKey[] = [
+  "symbol",
+  "isin",
+  "sector",
+  "qty",
+  "avgPrice",
+  "ltp",
+  "investedValue",
+  "currentValue",
+];
+
+/** Parse the optional mapping/sheet controls sent by the Confirm Columns bar. */
+function readControls(form: FormData): {
+  sheet?: string;
+  mapping?: Partial<Record<ColumnKey, string>>;
+} {
+  const sheetRaw = form.get("sheet");
+  const mappingRaw = form.get("mapping");
+
+  let mapping: Partial<Record<ColumnKey, string>> | undefined;
+  if (typeof mappingRaw === "string" && mappingRaw.trim()) {
+    try {
+      const parsed = JSON.parse(mappingRaw) as Record<string, unknown>;
+      const clean: Partial<Record<ColumnKey, string>> = {};
+      for (const key of MAPPING_KEYS) {
+        const value = parsed[key];
+        if (typeof value === "string" && value.trim()) clean[key] = value.trim();
+      }
+      if (Object.keys(clean).length > 0) mapping = clean;
+    } catch {
+      // A malformed mapping is ignored; the parser falls back to auto-detection
+      // and the UI shows the detected columns again.
+    }
+  }
+
+  return {
+    sheet: typeof sheetRaw === "string" && sheetRaw.trim() ? sheetRaw.trim() : undefined,
+    mapping,
+  };
+}
 
 export async function POST(request: Request) {
   let form: FormData;
@@ -26,22 +67,28 @@ export async function POST(request: Request) {
   if (file.size > MAX_BYTES) {
     return NextResponse.json({ error: "File is larger than 5 MB." }, { status: 413 });
   }
-  if (!/\.xlsx$/i.test(file.name)) {
+  if (!/\.(xlsx|csv)$/i.test(file.name)) {
     return NextResponse.json(
       {
         error:
-          "NiveshLens currently reads Zerodha .xlsx exports. Download the holdings statement from Zerodha Console and upload that file.",
+          "NiveshLens reads .xlsx and .csv holdings files. Export your holdings from your broker and upload that file.",
       },
       { status: 415 },
     );
   }
 
+  const controls = readControls(form);
+
   let parsed;
   try {
-    parsed = parseZerodhaFile(Buffer.from(await file.arrayBuffer()));
+    parsed = await parsePortfolioFile(Buffer.from(await file.arrayBuffer()), {
+      filename: file.name,
+      sheet: controls.sheet,
+      mapping: controls.mapping,
+    });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Could not read this workbook." },
+      { error: err instanceof Error ? err.message : "Could not read this holdings file." },
       { status: 422 },
     );
   }

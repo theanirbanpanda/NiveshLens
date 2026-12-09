@@ -25,15 +25,16 @@ export const MODEL_CHAIN = [
 
 export type Provider = (typeof MODEL_CHAIN)[number]["provider"];
 
-const TIMEOUT_MS = 12_000;
+const timeoutMs = () => Number(process.env.LLM_TIMEOUT_MS ?? 12_000);
 const MAX_OUTPUT_TOKENS = 2048;
 
-/** Stated USD->INR rate; override with INR_PER_USD to keep the maths auditable. */
-const INR_PER_USD = Number(process.env.INR_PER_USD ?? 88.5);
+/** Stated USD->INR rate; read lazily so scripts can load .env.local first. */
+const inrPerUsd = () => Number(process.env.INR_PER_USD ?? 88.5);
 
 /**
  * Marginal price in USD per 1M tokens for the credentials we issued.
  * All three hops are on free tiers, so marginal cost is genuinely ₹0 per call.
+ * Token counts are still measured, so /evals can show real usage next to this.
  */
 const PRICING: Record<string, { input: number; output: number }> = {
   "gemini-3.5-flash-lite": { input: 0, output: 0 },
@@ -41,11 +42,54 @@ const PRICING: Record<string, { input: number; output: number }> = {
   "nvidia/nemotron-3-ultra-550b-a55b:free": { input: 0, output: 0 },
 };
 
+/**
+ * ILLUSTRATIVE paid-tier rates, USD per 1M tokens. These are not a quote and
+ * are not charged to anyone: they exist so /evals can answer "what would this
+ * cost per query if the free tiers ended?". Override with PROD_*_IN / _OUT.
+ */
+const PROJECTED_PRICING: Record<string, { input: number; output: number }> = {
+  "gemini-3.5-flash-lite": {
+    input: Number(process.env.PROD_GEMINI_INPUT_USD ?? 0.1),
+    output: Number(process.env.PROD_GEMINI_OUTPUT_USD ?? 0.4),
+  },
+  "openai/gpt-oss-120b": {
+    input: Number(process.env.PROD_GROQ_INPUT_USD ?? 0.15),
+    output: Number(process.env.PROD_GROQ_OUTPUT_USD ?? 0.75),
+  },
+  "nvidia/nemotron-3-ultra-550b-a55b:free": {
+    input: Number(process.env.PROD_OPENROUTER_INPUT_USD ?? 0.2),
+    output: Number(process.env.PROD_OPENROUTER_OUTPUT_USD ?? 0.6),
+  },
+};
+
+function usdToInr(usd: number): number {
+  return Math.round(usd * inrPerUsd() * 10000) / 10000;
+}
+
+/** Cost of measured tokens at the given price table, in INR. */
+export function tokenCostInr(
+  model: string,
+  tokensIn: number,
+  tokensOut: number,
+  table: "actual" | "projected" = "projected",
+): number {
+  const prices = (table === "actual" ? PRICING : PROJECTED_PRICING)[model];
+  if (!prices) return 0;
+  const usd = (tokensIn / 1e6) * prices.input + (tokensOut / 1e6) * prices.output;
+  return usdToInr(usd);
+}
+
 export interface LLMResult<T> {
   data: T;
   provider: Provider;
+  model: string;
   latencyMs: number;
+  tokensIn: number;
+  tokensOut: number;
+  /** Measured cost on the credentials in use (free tiers -> 0). */
   estCostInr: number;
+  /** Same tokens priced at illustrative paid-tier rates. */
+  estProdCostInr: number;
 }
 
 export class AllProvidersFailed extends Error {
@@ -135,7 +179,7 @@ async function callGemini(systemPrompt: string, userPrompt: string, schema: z.Zo
       model: MODEL_CHAIN[0].model,
       systemInstruction: systemPrompt,
     },
-    { timeout: TIMEOUT_MS },
+    { timeout: timeoutMs() },
   );
 
   const generationConfig = {
@@ -200,7 +244,7 @@ async function callOpenAiCompatible(
   const client = new OpenAI({
     apiKey: requireEnv(provider === "groq" ? "GROQ_API_KEY" : "OPENROUTER_API_KEY"),
     baseURL: provider === "groq" ? "https://api.groq.com/openai/v1" : "https://openrouter.ai/api/v1",
-    timeout: TIMEOUT_MS,
+    timeout: timeoutMs(),
     maxRetries: 0,
     defaultHeaders:
       provider === "openrouter"
@@ -244,6 +288,10 @@ async function callOpenAiCompatible(
 /**
  * Phase 2 contract: call the locked chain, validate each hop with Zod, and
  * return the first grounded JSON result plus its provider, latency and cost.
+ *
+ * `MODEL_CHAIN_SKIP=gemini,groq` is an incident kill-switch and is also used by
+ * scripts/test-fallback.ts to prove that hops 2 and 3 really work. It never
+ * introduces a mock: the remaining hops are the same live providers.
  */
 export async function callLLMWithFallback<T>(
   systemPrompt: string,
@@ -251,8 +299,18 @@ export async function callLLMWithFallback<T>(
   zodSchema: z.ZodType<T>,
 ): Promise<LLMResult<T>> {
   const failures: Array<{ provider: string; model: string; reason: string; latencyMs: number }> = [];
+  const skip = new Set(
+    (process.env.MODEL_CHAIN_SKIP ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
 
   for (const hop of MODEL_CHAIN) {
+    if (skip.has(hop.provider)) {
+      failures.push({ provider: hop.provider, model: hop.model, reason: "skipped_by_MODEL_CHAIN_SKIP", latencyMs: 0 });
+      continue;
+    }
     const started = Date.now();
     try {
       const raw =
@@ -285,13 +343,15 @@ export async function callLLMWithFallback<T>(
         continue;
       }
 
-      const price = PRICING[hop.model];
-      const costUsd = price ? (raw.tokensIn / 1e6) * price.input + (raw.tokensOut / 1e6) * price.output : 0;
       return {
         data: parsed.data,
         provider: hop.provider,
+        model: hop.model,
         latencyMs,
-        estCostInr: Math.round(costUsd * INR_PER_USD * 10000) / 10000,
+        tokensIn: raw.tokensIn,
+        tokensOut: raw.tokensOut,
+        estCostInr: tokenCostInr(hop.model, raw.tokensIn, raw.tokensOut, "actual"),
+        estProdCostInr: tokenCostInr(hop.model, raw.tokensIn, raw.tokensOut, "projected"),
       };
     } catch (err) {
       const latencyMs = Date.now() - started;
@@ -299,7 +359,7 @@ export async function callLLMWithFallback<T>(
       failures.push({
         provider: hop.provider,
         model: hop.model,
-        reason: /timeout|abort|timed out/i.test(message) ? `timeout (>${TIMEOUT_MS}ms)` : message.slice(0, 200),
+        reason: /timeout|abort|timed out/i.test(message) ? `timeout (>${timeoutMs()}ms)` : message.slice(0, 200),
         latencyMs,
       });
       if (hop.provider !== "openrouter") await sleep(300);
@@ -307,4 +367,45 @@ export async function callLLMWithFallback<T>(
   }
 
   throw new AllProvidersFailed(failures);
+}
+
+/**
+ * Call exactly one provider, with the same Zod validation and token accounting
+ * as the chain. Used by scripts/test-fallback.ts; production should go through
+ * callLLMWithFallback so a failure still has a backup.
+ */
+export async function callProviderOnce<T>(
+  provider: Provider,
+  systemPrompt: string,
+  userPrompt: string,
+  zodSchema: z.ZodType<T>,
+): Promise<LLMResult<T>> {
+  const hop = MODEL_CHAIN.find((h) => h.provider === provider);
+  if (!hop) throw new Error(`Unknown provider: ${provider}`);
+
+  const started = Date.now();
+  const raw =
+    hop.provider === "gemini"
+      ? await callGemini(systemPrompt, userPrompt, zodSchema)
+      : await callOpenAiCompatible(hop.provider, systemPrompt, userPrompt);
+  const latencyMs = Date.now() - started;
+
+  const parsedJson = extractJson(raw.text);
+  const parsed = zodSchema.safeParse(parsedJson);
+  if (!parsed.success) {
+    throw new Error(
+      `schema_mismatch:${provider}:${parsed.error.issues.map((i) => i.message).join("; ").slice(0, 200)}`,
+    );
+  }
+
+  return {
+    data: parsed.data,
+    provider: hop.provider,
+    model: hop.model,
+    latencyMs,
+    tokensIn: raw.tokensIn,
+    tokensOut: raw.tokensOut,
+    estCostInr: tokenCostInr(hop.model, raw.tokensIn, raw.tokensOut, "actual"),
+    estProdCostInr: tokenCostInr(hop.model, raw.tokensIn, raw.tokensOut, "projected"),
+  };
 }

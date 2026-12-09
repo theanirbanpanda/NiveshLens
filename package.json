@@ -8,6 +8,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "eval": "tsx scripts/eval.ts",
+    "test:fallback": "tsx scripts/test-fallback.ts",
     "check:parser": "tsx scripts/check-parser.ts",
     "ingest": "tsx scripts/ingest.ts",
     "verify:phase1": "tsx scripts/test-phase1.ts",

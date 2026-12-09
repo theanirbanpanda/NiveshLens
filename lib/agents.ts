@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { callLLMWithFallback, type Provider } from "./llm";
-import { checkAdviceIntent, REFUSAL_TEXT } from "./guardrail";
+import { evaluateGuardrail, REFUSAL_TEXT } from "./guardrail";
 import { getDocument, manifestEntry, type DocumentMeta } from "./corpus";
 import { retrieve, type RetrievedChunk } from "./retrieval";
 import { buildExcerpts, normalize, verifyQuote, withExcerptIds, type VerifiedQuote } from "./verify";
@@ -122,6 +122,9 @@ export interface AgentRun {
   dropped: Array<{ reason: string; claim: string; quote: string; pageNumber: number }>;
   provider: Provider | null;
   latencyMs: number;
+  tokensIn: number;
+  tokensOut: number;
+  estProdCostInr: number;
   error?: string;
 }
 
@@ -135,7 +138,10 @@ export interface StockBrief {
   totals: { verified: number; dropped: number; pageMismatches: number };
   provider: Provider | null;
   latencyMs: number;
+  tokensIn: number;
+  tokensOut: number;
   estCostInr: number;
+  estProdCostInr: number;
 }
 
 export type StockBriefResult = StockBrief | { status: "unindexed"; ticker: string; reason: "etf" | "no_chunks" };
@@ -153,7 +159,16 @@ async function runAgent(args: {
   k: number;
 }): Promise<AgentRun> {
   if (args.chunks.length === 0) {
-    return { bullets: [], dropped: [], provider: null, latencyMs: 0, error: "no_chunks_retrieved" };
+    return {
+      bullets: [],
+      dropped: [],
+      provider: null,
+      latencyMs: 0,
+      tokensIn: 0,
+      tokensOut: 0,
+      estProdCostInr: 0,
+      error: "no_chunks_retrieved",
+    };
   }
 
   const excerptText = buildExcerpts(args.chunks);
@@ -169,10 +184,16 @@ Return JSON only, matching:
   const dropped: AgentRun["dropped"] = [];
   let provider: Provider | null = null;
   let latencyMs = 0;
+  let tokensIn = 0;
+  let tokensOut = 0;
+  let estProdCostInr = 0;
 
   const runOnce = async (user: string) => {
     const result = await callLLMWithFallback(args.system, user, BulletSchema);
     latencyMs += result.latencyMs;
+    tokensIn += result.tokensIn;
+    tokensOut += result.tokensOut;
+    estProdCostInr += result.estProdCostInr;
     if (!provider || result.provider !== provider) provider = result.provider;
     return result;
   };
@@ -206,11 +227,14 @@ Copy each quote directly from the excerpt text, character for character. Do not 
       dropped,
       provider,
       latencyMs,
+      tokensIn,
+      tokensOut,
+      estProdCostInr,
       error: err instanceof Error ? err.message : "agent_failed",
     };
   }
 
-  return { bullets: bullets.slice(0, 3), dropped, provider, latencyMs };
+  return { bullets: bullets.slice(0, 3), dropped, provider, latencyMs, tokensIn, tokensOut, estProdCostInr };
 }
 
 export async function generateStockBrief(tickerRaw: string): Promise<StockBriefResult> {
@@ -260,7 +284,11 @@ export async function generateStockBrief(tickerRaw: string): Promise<StockBriefR
     },
     provider,
     latencyMs: Math.max(growth.latencyMs, risk.latencyMs),
+    tokensIn: growth.tokensIn + risk.tokensIn,
+    tokensOut: growth.tokensOut + risk.tokensOut,
     estCostInr: 0,
+    estProdCostInr:
+      Math.round((growth.estProdCostInr + risk.estProdCostInr) * 10000) / 10000,
   };
 }
 
@@ -274,7 +302,10 @@ export interface AskResult {
   citations: VerifiedQuote[];
   provider?: Provider;
   latencyMs?: number;
+  tokensIn?: number;
+  tokensOut?: number;
   estCostInr?: number;
+  estProdCostInr?: number;
   detail?: string;
 }
 
@@ -282,7 +313,9 @@ export async function askPortfolioQuestion(tickerRaw: string, question: string):
   const ticker = tickerRaw.trim().toUpperCase();
 
   // Hard SEBI guardrail first: advice intent never reaches retrieval.
-  const guard = checkAdviceIntent(question);
+  // Layer 1 is deterministic rules; layer 2 is a model check for ambiguous
+  // personal questions only.
+  const guard = await evaluateGuardrail(question);
   if (guard.blocked) {
     return {
       status: "refused",
@@ -395,7 +428,10 @@ Every factual sentence must end with an inline [Page X] marker, and every [Page 
         result = {
           ...retried,
           latencyMs: result.latencyMs + retried.latencyMs,
+          tokensIn: result.tokensIn + retried.tokensIn,
+          tokensOut: result.tokensOut + retried.tokensOut,
           estCostInr: result.estCostInr + retried.estCostInr,
+          estProdCostInr: result.estProdCostInr + retried.estProdCostInr,
         };
         evaluation = retryEvaluation;
       }
@@ -414,6 +450,9 @@ Every factual sentence must end with an inline [Page X] marker, and every [Page 
       provider: result.provider,
       latencyMs: result.latencyMs,
       estCostInr: result.estCostInr,
+      tokensIn: result.tokensIn,
+      tokensOut: result.tokensOut,
+      estProdCostInr: result.estProdCostInr,
     };
   }
 
@@ -430,6 +469,9 @@ Every factual sentence must end with an inline [Page X] marker, and every [Page 
       provider: result.provider,
       latencyMs: result.latencyMs,
       estCostInr: result.estCostInr,
+      tokensIn: result.tokensIn,
+      tokensOut: result.tokensOut,
+      estProdCostInr: result.estProdCostInr,
       detail:
         citations.length === 0
           ? "citations_failed_verification"
@@ -448,5 +490,8 @@ Every factual sentence must end with an inline [Page X] marker, and every [Page 
     provider: result.provider,
     latencyMs: result.latencyMs,
     estCostInr: result.estCostInr,
+    tokensIn: result.tokensIn,
+    tokensOut: result.tokensOut,
+    estProdCostInr: result.estProdCostInr,
   };
 }

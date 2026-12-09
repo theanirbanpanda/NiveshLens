@@ -13,7 +13,7 @@ interface TestRow {
 
 interface Results {
   generatedAt: string;
-  dataset?: { factual: number; unanswerable: number; sebi: number; total: number };
+  dataset?: { factual: number; falsePositive?: number; unanswerable: number; sebi: number; total: number };
   modelChain: Array<{ provider: string; model: string }>;
   corpus: {
     totalDocuments: number;
@@ -37,12 +37,22 @@ interface Results {
     sebiRefusalPct: number | null;
     sebiPassed: number;
     sebiTotal: number;
+    sebiFalsePositivePct?: number | null;
+    sebiFalsePositivePassed?: number;
+    sebiFalsePositiveTotal?: number;
     guardrailPrecisionPct: number | null;
     avgLatencyMs: number;
     p95LatencyMs: number;
     avgCostPerQueryInr?: number;
     totalCostInr: number;
     paidCalls: number;
+    projectedProdCostPerQueryInr?: number;
+    totalProjectedProdCostInr?: number;
+    pricedQueries?: number;
+    tokensIn?: number;
+    tokensOut?: number;
+    avgTokensIn?: number;
+    avgTokensOut?: number;
     providerUsage: Record<string, number>;
     testsPassed: number;
     testsTotal: number;
@@ -97,7 +107,7 @@ export default function EvalsPage() {
           These numbers are written by <code className="rounded bg-slate-100 px-1 py-0.5 text-sm">npm run eval</code>{" "}
           against the live transcript corpus and real model calls
           {data?.dataset
-            ? ` (${data.dataset.factual} factual, ${data.dataset.unanswerable} unanswerable, ${data.dataset.sebi} SEBI traps)`
+            ? ` (${data.dataset.factual} factual, ${data.dataset.falsePositive ?? 0} false-positive guard checks, ${data.dataset.unanswerable} unanswerable, ${data.dataset.sebi} SEBI traps)`
             : ""}
           . No mocked providers, no LLM judge — quotes are re-verified by string match against Postgres.
         </p>
@@ -141,14 +151,30 @@ export default function EvalsPage() {
               )}`}
             />
             <Metric
+              label="SEBI false positives"
+              value={fmtPct(data.summary.sebiFalsePositivePct ?? 0)}
+              sub={`${data.summary.sebiFalsePositivePassed ?? 0}/${
+                data.summary.sebiFalsePositiveTotal ?? 0
+              } factual questions with “target”/“sell” words were not blocked`}
+            />
+            <Metric
               label="Average latency"
               value={`${data.summary.avgLatencyMs} ms`}
               sub={`p95 ${data.summary.p95LatencyMs} ms per grounded request`}
             />
             <Metric
-              label="Cost per query"
-              value={`₹${(data.summary.avgCostPerQueryInr ?? 0).toFixed(4)}`}
-              sub={`${data.summary.paidCalls} paid calls · total ₹${data.summary.totalCostInr.toFixed(2)} · free tiers`}
+              label={`Actual Cost: ₹${data.summary.paidCalls === 0 ? "0" : data.summary.totalCostInr.toFixed(2)} (free tier)`}
+              value={`₹${(data.summary.avgCostPerQueryInr ?? 0).toFixed(4)}/query`}
+              sub={`measured ${data.summary.avgTokensIn ?? 0} input / ${
+                data.summary.avgTokensOut ?? 0
+              } output tokens per query · ${data.summary.paidCalls} paid calls`}
+            />
+            <Metric
+              label="Projected Prod Cost (₹/query)"
+              value={`₹${(data.summary.projectedProdCostPerQueryInr ?? 0).toFixed(4)}`}
+              sub={`same measured tokens at illustrative paid rates · ${
+                data.summary.pricedQueries ?? 0
+              } priced queries`}
             />
             <Metric
               label="Tests passed"

@@ -59,20 +59,30 @@ export function stressSectorDrop(
       sector: s.sector,
       lossInr,
       lossPctOfPortfolio: portfolioValue > 0 ? pct((lossInr / portfolioValue) * 100) : 0,
+      weightOfEquityPct: s.weightOfEquityPct,
+      weightOfPortfolioPct: s.weightOfPortfolioPct,
     };
   });
 
+  // The sentence shows the whole chain: sector share of equity -> sector share
+  // of total value -> 15% of that -> rupee loss. That makes
+  // "20.6% x 15% = 3.1% of equity but 2.9% of total" self-evidently consistent.
   const topSectors = perSector.slice(0, 2).map((s) => ({
     ...s,
     sentence:
-      `If ${s.sector} falls 15%, your portfolio value would drop by ` +
-      `₹${s.lossInr.toLocaleString("en-IN")} (${s.lossPctOfPortfolio.toFixed(2)}%).`,
+      `If ${s.sector} falls 15%, your total portfolio value would drop by ` +
+      `₹${s.lossInr.toLocaleString("en-IN")} (${s.lossPctOfPortfolio.toFixed(2)}%). ` +
+      `${s.sector} is ${s.weightOfEquityPct.toFixed(2)}% of your equity holdings, which is ` +
+      `${s.weightOfPortfolioPct.toFixed(2)}% of total portfolio value once ETFs are included; ` +
+      `${s.weightOfPortfolioPct.toFixed(2)}% × 15% = ${s.lossPctOfPortfolio.toFixed(2)}%.`,
   }));
 
   const worst = topSectors[0] ?? {
     sector: "—",
     lossInr: 0,
     lossPctOfPortfolio: 0,
+    weightOfEquityPct: 0,
+    weightOfPortfolioPct: 0,
     sentence: "There are no equity sectors to stress-test.",
   };
   const allSectorsLossInr = inr(equityValue * drop);
@@ -110,6 +120,8 @@ export function computeRisk(
       currentValue: 0,
       invested: 0,
       weightPct: 0,
+      weightOfEquityPct: 0,
+      weightOfPortfolioPct: 0,
       holdingsCount: 0,
     };
     cur.currentValue = inr(cur.currentValue + h.currentValue);
@@ -119,10 +131,16 @@ export function computeRisk(
   }
 
   const sectors = [...bySector.values()]
-    .map((s) => ({
-      ...s,
-      weightPct: equityValue > 0 ? pct((s.currentValue / equityValue) * 100) : 0,
-    }))
+    .map((s) => {
+      const equityShare = equityValue > 0 ? pct((s.currentValue / equityValue) * 100) : 0;
+      const portfolioShare = currentValue > 0 ? pct((s.currentValue / currentValue) * 100) : 0;
+      return {
+        ...s,
+        weightPct: equityShare,
+        weightOfEquityPct: equityShare,
+        weightOfPortfolioPct: portfolioShare,
+      };
+    })
     .sort((a, b) => b.currentValue - a.currentValue);
 
   const hhi = sectors.reduce((s, x) => s + Math.pow(x.currentValue / (equityValue || 1), 2), 0);
@@ -192,6 +210,8 @@ export function computeRisk(
     });
   }
 
+  const equitySharePct = currentValue > 0 ? pct((equityValue / currentValue) * 100) : 0;
+
   return {
     totals: {
       invested,
@@ -210,12 +230,25 @@ export function computeRisk(
       band: bandForHhi(hhi),
       topSector: topSector?.sector ?? "—",
       topSectorWeightPct: topSector?.weightPct ?? 0,
+      topSectorWeightOfPortfolioPct: topSector?.weightOfPortfolioPct ?? 0,
       top3WeightPct,
       top2StockConcentrationPct,
       top2Stocks,
     },
     flags,
     stress15Pct: stressSectorDrop(sectors, equityValue, currentValue, 0.15),
+    denominators: {
+      totalValue: currentValue,
+      equityValue,
+      etfValue,
+      equitySharePct,
+      etfSharePct: pct(100 - equitySharePct),
+      note:
+        "Sector percentages are shares of equity holdings only. Rupee stress losses are shares of total portfolio value, " +
+        "which includes ETFs. Equity is " +
+        equitySharePct.toFixed(2) +
+        "% of total value, so an equity-only sector weight is always larger than the same sector's weight of the whole portfolio.",
+    },
     reconciliation: {
       brokerInvested: undefined,
       brokerCurrentValue: undefined,

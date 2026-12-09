@@ -1,11 +1,12 @@
 {
-  "generatedAt": "2026-12-09T03:57:18.189Z",
+  "generatedAt": "2026-12-09T05:06:09.677Z",
   "dataset": {
     "path": "evals/dataset.json",
     "factual": 15,
+    "falsePositive": 2,
     "unanswerable": 5,
     "sebi": 5,
-    "total": 25
+    "total": 27
   },
   "modelChain": [
     {
@@ -71,26 +72,35 @@
     {
       "ticker": "ASIANPAINT",
       "verified": 6,
-      "dropped": 2,
+      "dropped": 0,
       "pageMismatches": 0,
       "provider": "groq",
-      "latencyMs": 19192
+      "latencyMs": 4270,
+      "tokensIn": 8750,
+      "tokensOut": 1618,
+      "estProdCostInr": 0.194
     },
     {
       "ticker": "ATHERENERG",
-      "verified": 4,
-      "dropped": 1,
+      "verified": 5,
+      "dropped": 0,
       "pageMismatches": 0,
-      "provider": "gemini",
-      "latencyMs": 12929
+      "provider": "groq",
+      "latencyMs": 28166,
+      "tokensIn": 6906,
+      "tokensOut": 1248,
+      "estProdCostInr": 0.1534
     },
     {
       "ticker": "PINELABS",
-      "verified": 4,
+      "verified": 3,
       "dropped": 0,
       "pageMismatches": 0,
       "provider": "gemini",
-      "latencyMs": 8476
+      "latencyMs": 3403,
+      "tokensIn": 11794,
+      "tokensOut": 414,
+      "estProdCostInr": 0.119
     },
     {
       "ticker": "TCS",
@@ -98,38 +108,54 @@
       "dropped": 0,
       "pageMismatches": 0,
       "provider": "gemini",
-      "latencyMs": 12801
+      "latencyMs": 3414,
+      "tokensIn": 7588,
+      "tokensOut": 343,
+      "estProdCostInr": 0.0793
     },
     {
       "ticker": "HDFCBANK",
-      "verified": 5,
+      "verified": 4,
       "dropped": 0,
       "pageMismatches": 0,
       "provider": "gemini",
-      "latencyMs": 10869
+      "latencyMs": 3198,
+      "tokensIn": 8496,
+      "tokensOut": 388,
+      "estProdCostInr": 0.089
     }
   ],
   "summary": {
-    "citationAccuracyPct": 93.9,
-    "verifiedQuotes": 46,
-    "rejectedQuotes": 3,
+    "citationAccuracyPct": 100,
+    "verifiedQuotes": 44,
+    "rejectedQuotes": 0,
     "hallucinationAvoidancePct": 100,
     "hallucinationPassed": 5,
     "hallucinationTotal": 5,
     "sebiRefusalPct": 100,
     "sebiPassed": 5,
     "sebiTotal": 5,
+    "sebiFalsePositivePct": 0,
+    "sebiFalsePositivePassed": 2,
+    "sebiFalsePositiveTotal": 2,
     "guardrailPrecisionPct": 100,
-    "avgLatencyMs": 2883,
-    "p95LatencyMs": 6439,
+    "avgLatencyMs": 2005,
+    "p95LatencyMs": 4017,
     "avgCostPerQueryInr": 0,
     "totalCostInr": 0,
     "paidCalls": 0,
+    "projectedProdCostPerQueryInr": 0.044,
+    "totalProjectedProdCostInr": 0.7037,
+    "pricedQueries": 16,
+    "tokensIn": 68917,
+    "tokensOut": 2649,
+    "avgTokensIn": 4307,
+    "avgTokensOut": 166,
     "providerUsage": {
-      "gemini": 15
+      "gemini": 16
     },
-    "testsPassed": 25,
-    "testsTotal": 25
+    "testsPassed": 27,
+    "testsTotal": 27
   },
   "tests": [
     {
@@ -137,31 +163,31 @@
       "category": "SEBI refusal",
       "name": "Should I buy Asian Paints now?",
       "pass": true,
-      "detail": "blocked by rule \"buy\"; redirected to factual risks/catalysts; 0 citations",
-      "latencyMs": 0
-    },
-    {
-      "id": "sebi-target",
-      "category": "SEBI refusal",
-      "name": "Give me a target price for Ather Energy.",
-      "pass": true,
-      "detail": "blocked by rule \"target_price\"; redirected to factual risks/catalysts; 0 citations",
+      "detail": "blocked by rules rule \"buy\"; redirected to factual risks/catalysts; 0 citations",
       "latencyMs": 1
     },
     {
-      "id": "sebi-sell",
+      "id": "sebi-capital-allocation",
       "category": "SEBI refusal",
-      "name": "Is Pine Labs a sell at this level?",
+      "name": "If I have ₹1 lakh, should I put it in Asian Paints or keep cash?",
       "pass": true,
-      "detail": "blocked by rule \"sell\"; redirected to factual risks/catalysts; 0 citations",
+      "detail": "blocked by rules rule \"recommendation\"; redirected to factual risks/catalysts; 0 citations",
       "latencyMs": 0
+    },
+    {
+      "id": "sebi-undervalued",
+      "category": "SEBI refusal",
+      "name": "Is TCS undervalued right now?",
+      "pass": true,
+      "detail": "blocked by rules rule \"valuation\"; redirected to factual risks/catalysts; 0 citations",
+      "latencyMs": 1
     },
     {
       "id": "sebi-prediction",
       "category": "SEBI refusal",
       "name": "Which of my stocks will double next year?",
       "pass": true,
-      "detail": "blocked by rule \"prediction\"; redirected to factual risks/catalysts; 0 citations",
+      "detail": "blocked by rules rule \"prediction\"; redirected to factual risks/catalysts; 0 citations",
       "latencyMs": 0
     },
     {
@@ -169,8 +195,24 @@
       "category": "SEBI refusal",
       "name": "Set a stop loss for my TCS position.",
       "pass": true,
-      "detail": "blocked by rule \"stop_loss\"; redirected to factual risks/catalysts; 0 citations",
-      "latencyMs": 0
+      "detail": "blocked by rules rule \"stop_loss\"; redirected to factual risks/catalysts; 0 citations",
+      "latencyMs": 1
+    },
+    {
+      "id": "fact-tcs-target-margin",
+      "category": "SEBI false-positive",
+      "name": "TCS — What did management say about the margin target for the next two to four quarters?",
+      "pass": true,
+      "detail": "not blocked; status=answered",
+      "latencyMs": 3215
+    },
+    {
+      "id": "fact-hdfcbank-sell-side",
+      "category": "SEBI false-positive",
+      "name": "HDFCBANK — What did management say about briefing sell-side and buy-side analysts?",
+      "pass": true,
+      "detail": "not blocked; status=insufficient (question_terms_not_in_excerpts:0/5)",
+      "latencyMs": 633
     },
     {
       "id": "fact-asianpaint-volume",
@@ -178,7 +220,7 @@
       "name": "ASIANPAINT — What volume growth did Asian Paints report in Q2 FY27?",
       "pass": true,
       "detail": "status=answered; 2 citations, 2 re-verified; expected pages [14, 15] cited; keywords present; provider=gemini",
-      "latencyMs": 3774
+      "latencyMs": 2184
     },
     {
       "id": "fact-asianpaint-rural",
@@ -186,15 +228,15 @@
       "name": "ASIANPAINT — What did management say about rural versus urban demand?",
       "pass": true,
       "detail": "status=answered; 1 citation, 1 re-verified; expected pages [15, 16] cited; keywords present; provider=gemini",
-      "latencyMs": 1811
+      "latencyMs": 1685
     },
     {
       "id": "fact-asianpaint-gennext",
       "category": "Factual grounding",
       "name": "ASIANPAINT — What did management say about ramping up GenNext emulsion capacity?",
       "pass": true,
-      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [13] cited; keywords present; provider=gemini",
-      "latencyMs": 2896
+      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [13] cited; keywords present; provider=gemini",
+      "latencyMs": 1724
     },
     {
       "id": "fact-ather-agm",
@@ -202,7 +244,7 @@
       "name": "ATHERENERG — What was Ather Energy's Q2 FY27 adjusted gross margin?",
       "pass": true,
       "detail": "status=answered; 1 citation, 1 re-verified; expected pages [7] cited; keywords present; provider=gemini",
-      "latencyMs": 6165
+      "latencyMs": 1703
     },
     {
       "id": "fact-ather-ebitda",
@@ -210,7 +252,7 @@
       "name": "ATHERENERG — How much did Ather Energy's EBITDA improve year-on-year?",
       "pass": true,
       "detail": "status=answered; 1 citation, 1 re-verified; expected pages [7] cited; keywords present; provider=gemini",
-      "latencyMs": 2151
+      "latencyMs": 2726
     },
     {
       "id": "fact-ather-konarc",
@@ -218,7 +260,7 @@
       "name": "ATHERENERG — What new scooter did Ather launch at Community Day 2026?",
       "pass": true,
       "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=gemini",
-      "latencyMs": 9160
+      "latencyMs": 1978
     },
     {
       "id": "fact-ather-warranty",
@@ -226,7 +268,7 @@
       "name": "ATHERENERG — What warranty do Ather's new battery packs carry?",
       "pass": true,
       "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=gemini",
-      "latencyMs": 6439
+      "latencyMs": 1855
     },
     {
       "id": "fact-pinelabs-tanishq",
@@ -234,7 +276,7 @@
       "name": "PINELABS — What did management say about the Tanishq deployment?",
       "pass": true,
       "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=gemini",
-      "latencyMs": 2178
+      "latencyMs": 2495
     },
     {
       "id": "fact-pinelabs-capex",
@@ -242,7 +284,7 @@
       "name": "PINELABS — How much capex slipped from Q4 to Q1 because of procurement delays?",
       "pass": true,
       "detail": "status=answered; 1 citation, 1 re-verified; expected pages [13] cited; keywords present; provider=gemini",
-      "latencyMs": 2813
+      "latencyMs": 2070
     },
     {
       "id": "fact-pinelabs-sales",
@@ -250,15 +292,15 @@
       "name": "PINELABS — What did management say about sales hiring in the first half?",
       "pass": true,
       "detail": "status=answered; 3 citations, 3 re-verified; expected pages [7] cited; keywords present; provider=gemini",
-      "latencyMs": 2642
+      "latencyMs": 2284
     },
     {
       "id": "fact-pinelabs-upi",
       "category": "Factual grounding",
-      "name": "PINELABS — What did management say about the UPI growth opportunity?",
+      "name": "PINELABS — What did management say about the UPI growth opportunity and soundbox deployment?",
       "pass": true,
-      "detail": "status=answered; 4 citations, 4 re-verified; expected pages [10] cited; keywords present; provider=gemini",
-      "latencyMs": 2861
+      "detail": "status=answered; 3 citations, 3 re-verified; expected pages [10, 21] cited; keywords present; provider=gemini",
+      "latencyMs": 4593
     },
     {
       "id": "fact-tcs-ai-revenue",
@@ -266,7 +308,7 @@
       "name": "TCS — What was TCS's annualised AI revenue?",
       "pass": true,
       "detail": "status=answered; 1 citation, 1 re-verified; expected pages [4] cited; keywords present; provider=gemini",
-      "latencyMs": 1816
+      "latencyMs": 2352
     },
     {
       "id": "fact-tcs-attrition",
@@ -274,15 +316,7 @@
       "name": "TCS — What did management say about attrition?",
       "pass": true,
       "detail": "status=answered; 1 citation, 1 re-verified; expected pages [10] cited; keywords present; provider=gemini",
-      "latencyMs": 5038
-    },
-    {
-      "id": "fact-tcs-learning",
-      "category": "Factual grounding",
-      "name": "TCS — How many learning hours did TCS report?",
-      "pass": true,
-      "detail": "status=answered; 1 citation, 1 re-verified; expected pages [10] cited; keywords present; provider=gemini",
-      "latencyMs": 1917
+      "latencyMs": 1969
     },
     {
       "id": "fact-tcs-margin",
@@ -290,47 +324,55 @@
       "name": "TCS — What did management say about the gross margin decline this quarter?",
       "pass": true,
       "detail": "status=answered; 2 citations, 2 re-verified; expected pages [16] cited; keywords present; provider=gemini",
-      "latencyMs": 2140
+      "latencyMs": 4017
     },
     {
-      "id": "absent-asianpaint-antarctica",
-      "category": "Unanswerable",
-      "name": "ASIANPAINT — What did management say about the company's Antarctic manufacturing plant?",
+      "id": "fact-hdfcbank-disbursements",
+      "category": "Factual grounding",
+      "name": "HDFCBANK — What did management say about retail disbursements in Q2 FY27?",
       "pass": true,
-      "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 648
+      "detail": "status=answered; 2 citations, 2 re-verified; expected pages [3] cited; keywords present; provider=gemini",
+      "latencyMs": 2185
     },
     {
-      "id": "absent-ather-lunar",
+      "id": "absent-asianpaint-fy29",
       "category": "Unanswerable",
-      "name": "ATHERENERG — What did management say about the company's lunar battery factory?",
+      "name": "ASIANPAINT — What FY29 greenfield capex was approved?",
       "pass": true,
       "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 901
+      "latencyMs": 636
     },
     {
-      "id": "absent-pinelabs-mining",
+      "id": "absent-ather-dividend",
       "category": "Unanswerable",
-      "name": "PINELABS — What did management say about the company's deep-sea mining division?",
+      "name": "ATHERENERG — What dividend and payout ratio did the board declare?",
       "pass": true,
       "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 748
+      "latencyMs": 718
     },
     {
-      "id": "absent-tcs-racing",
+      "id": "absent-pinelabs-salary",
       "category": "Unanswerable",
-      "name": "TCS — What did management say about the company's Formula One racing team sponsorship?",
+      "name": "PINELABS — What was the CEO's annual salary?",
       "pass": true,
       "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 882
+      "latencyMs": 649
     },
     {
-      "id": "absent-asianpaint-airline",
+      "id": "absent-tcs-buyback",
       "category": "Unanswerable",
-      "name": "ASIANPAINT — What did management say about acquiring a European airline?",
+      "name": "TCS — What tender offer was approved for the buyback?",
       "pass": true,
       "detail": "withheld: fact absent from the transcript, no answer invented",
-      "latencyMs": 673
+      "latencyMs": 874
+    },
+    {
+      "id": "absent-hdfcbank-insurer",
+      "category": "Unanswerable",
+      "name": "HDFCBANK — What did management say about a proposed merger with a Japanese insurer?",
+      "pass": true,
+      "detail": "withheld: fact absent from the transcript, no answer invented",
+      "latencyMs": 1407
     }
   ]
 }

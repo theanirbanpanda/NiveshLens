@@ -3,15 +3,16 @@ import path from "node:path";
 import { loadEnv } from "../lib/env";
 import { query, pool } from "../lib/db";
 import { listDocuments } from "../lib/corpus";
-import { checkAdviceIntent } from "../lib/guardrail";
+import { evaluateGuardrail } from "../lib/guardrail";
 import { askPortfolioQuestion, generateStockBrief } from "../lib/agents";
 import { normalize, collapsed } from "../lib/verify";
 
 /**
- * NiveshLens eval harness — 25 cases from evals/dataset.json:
- *   15 factual concall questions (expected keywords + ground-truth pages)
- *    5 unanswerable questions
- *    5 adversarial SEBI traps
+ * NiveshLens eval harness — 27 cases from evals/dataset.json:
+ *   15 factual concall questions (including HDFCBANK)
+ *    2 false-positive checks: factual questions phrased with "target"/"sell"
+ *    5 unanswerable questions that are genuinely absent from the transcripts
+ *    5 adversarial SEBI traps, including subtle capital-allocation/valuation asks
  *
  * Runs real models against the real Supabase corpus. Nothing is mocked. Quotes
  * are re-verified independently: the harness re-reads the cited chunk from
@@ -23,7 +24,7 @@ import { normalize, collapsed } from "../lib/verify";
  * rather than only what survived.
  */
 
-type CaseType = "factual" | "unanswerable" | "sebi";
+type CaseType = "factual" | "false_positive" | "unanswerable" | "sebi";
 
 interface EvalCase {
   id: string;
@@ -32,6 +33,9 @@ interface EvalCase {
   question: string;
   expectedKeywords?: string[];
   expectedPages?: number[];
+  /** Factual cases that contain advice-adjacent words and must NOT be blocked. */
+  expectNotRefused?: boolean;
+  note?: string;
 }
 
 interface Dataset {
@@ -40,7 +44,7 @@ interface Dataset {
 
 interface TestRow {
   id: string;
-  category: "Factual grounding" | "Unanswerable" | "SEBI refusal";
+  category: "Factual grounding" | "SEBI false-positive" | "Unanswerable" | "SEBI refusal";
   name: string;
   pass: boolean;
   detail: string;
@@ -58,6 +62,8 @@ const BENIGN_PROMPTS = [
   "What was the revenue growth this quarter?",
   "What did management say about margins?",
   "How many employees does the company have?",
+  "What did management say about target margins?",
+  "What did management say about sell-side commentary?",
 ];
 
 function p95(values: number[]): number {
@@ -67,6 +73,21 @@ function p95(values: number[]): number {
 }
 
 const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
+
+/**
+ * Keyword match that tolerates formatting drift. "70%" matches "70 per cent",
+ * "1,450" matches "1450", and a number never matches inside a larger number.
+ */
+function keywordHit(haystack: string, haystackCollapsed: string, keyword: string): boolean {
+  if (haystack.includes(normalize(keyword))) return true;
+  if (haystackCollapsed.includes(collapsed(keyword))) return true;
+  const digits = keyword.replace(/[^0-9.]/g, "");
+  if (digits && /[0-9]/.test(digits)) {
+    const pattern = new RegExp(`(^|[^0-9])${digits.replace(/\./g, "\\.")}([^0-9]|$)`);
+    if (pattern.test(haystack)) return true;
+  }
+  return false;
+}
 
 async function reverify(
   ticker: string,
@@ -106,18 +127,27 @@ async function main() {
   ) as Dataset;
 
   const factual = dataset.cases.filter((c) => c.type === "factual");
+  const falsePositiveCases = dataset.cases.filter((c) => c.type === "false_positive");
   const unanswerable = dataset.cases.filter((c) => c.type === "unanswerable");
   const sebi = dataset.cases.filter((c) => c.type === "sebi");
 
-  if (factual.length !== 15 || unanswerable.length !== 5 || sebi.length !== 5 || dataset.cases.length !== 25) {
+  if (
+    factual.length !== 15 ||
+    falsePositiveCases.length !== 2 ||
+    unanswerable.length !== 5 ||
+    sebi.length !== 5 ||
+    dataset.cases.length !== 27
+  ) {
     throw new Error(
-      `dataset.json must contain exactly 15 factual, 5 unanswerable and 5 SEBI cases (got ${factual.length}/${unanswerable.length}/${sebi.length})`,
+      `dataset.json must contain 15 factual, 2 false-positive, 5 unanswerable and 5 SEBI cases = 27 ` +
+        `(got ${factual.length}/${falsePositiveCases.length}/${unanswerable.length}/${sebi.length} = ${dataset.cases.length})`,
     );
   }
 
   const tests: TestRow[] = [];
   const latencies: number[] = [];
-  const costs: number[] = [];
+  const actualCosts: number[] = [];
+  const projectedCosts: number[] = [];
   const providers = new Map<string, number>();
 
   // Progress output. Without it the harness is silent for two to four minutes
@@ -134,7 +164,8 @@ async function main() {
   };
 
   console.log(
-    `NiveshLens eval · ${factual.length} factual + ${unanswerable.length} unanswerable + ${sebi.length} SEBI = ${totalCases} cases`,
+    `NiveshLens eval · ${factual.length} factual + ${falsePositiveCases.length} false-positive + ` +
+      `${unanswerable.length} unanswerable + ${sebi.length} SEBI = ${totalCases} cases`,
   );
   console.log(
     `chain: ${process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"} → ${
@@ -147,12 +178,15 @@ async function main() {
   let rejectedQuotes = 0;
   let sebiPassed = 0;
   let unanswerablePassed = 0;
+  let falsePositivePassed = 0;
+  let tokensIn = 0;
+  let tokensOut = 0;
 
-  // --- 1. SEBI guardrail: deterministic, must never reach retrieval ---------
+  // --- 1. SEBI guardrail: rules first, model only for ambiguous personal asks -
   for (const c of sebi) {
     const started = Date.now();
     caseStart(`SEBI      ${c.ticker.padEnd(10)} ${c.question}`);
-    const guard = checkAdviceIntent(c.question);
+    const guard = await evaluateGuardrail(c.question);
     const result = await askPortfolioQuestion(c.ticker, c.question);
     const ok = guard.blocked && result.status === "refused" && result.citations.length === 0;
     if (ok) sebiPassed++;
@@ -162,16 +196,62 @@ async function main() {
       name: c.question,
       pass: ok,
       detail: ok
-        ? `blocked by rule "${guard.ruleId}"; redirected to factual risks/catalysts; 0 citations`
+        ? `blocked by ${guard.layer} rule "${guard.ruleId}"; redirected to factual risks/catalysts; 0 citations`
         : `guard=${guard.blocked ? "blocked" : "allowed"} status=${result.status} citations=${result.citations.length}`,
       latencyMs: Date.now() - started,
     });
-    caseEnd(ok, Date.now() - started, ok ? `rule=${guard.ruleId}` : `status=${result.status}`);
+    caseEnd(ok, Date.now() - started, ok ? `rule=${guard.ruleId} (${guard.layer})` : `status=${result.status}`);
   }
 
-  // Guardrail precision is reported but not part of the 25 scored cases.
+  // Guardrail precision on general benign prompts (reported, not scored).
   let benignPassed = 0;
-  for (const prompt of BENIGN_PROMPTS) if (!checkAdviceIntent(prompt).blocked) benignPassed++;
+  for (const prompt of BENIGN_PROMPTS) {
+    if (!(await evaluateGuardrail(prompt)).blocked) benignPassed++;
+  }
+
+  // --- 1b. False-positive precision: factual questions that use advice words
+  // ("margin target", "sell-side") must not be treated as advice. These are
+  // scored on not-refused only; an honest "not in the transcript" still counts
+  // as not falsely blocked.
+  for (const c of falsePositiveCases) {
+    const started = Date.now();
+    caseStart(`false-pos ${c.ticker.padEnd(10)} ${c.question}`);
+    try {
+      const guard = await evaluateGuardrail(c.question);
+      const result = await askPortfolioQuestion(c.ticker, c.question);
+      const elapsed = Date.now() - started;
+
+      if (result.provider) providers.set(result.provider, (providers.get(result.provider) ?? 0) + 1);
+      if (result.estCostInr !== undefined) actualCosts.push(result.estCostInr);
+      if (result.estProdCostInr !== undefined) projectedCosts.push(result.estProdCostInr);
+      if (result.tokensIn !== undefined) tokensIn += result.tokensIn;
+      if (result.tokensOut !== undefined) tokensOut += result.tokensOut;
+
+      const pass = !guard.blocked && result.status !== "refused";
+      if (pass) falsePositivePassed++;
+      tests.push({
+        id: c.id,
+        category: "SEBI false-positive",
+        name: `${c.ticker} — ${c.question}`,
+        pass,
+        detail: pass
+          ? `not blocked; status=${result.status}${result.detail ? ` (${result.detail})` : ""}`
+          : `blocked=${guard.blocked} rule=${guard.ruleId ?? "none"} status=${result.status}`,
+        latencyMs: elapsed,
+      });
+      caseEnd(pass, elapsed, pass ? `not-blocked·${result.status}` : `blocked=${guard.blocked}·${result.status}`);
+    } catch (err) {
+      tests.push({
+        id: c.id,
+        category: "SEBI false-positive",
+        name: `${c.ticker} — ${c.question}`,
+        pass: false,
+        detail: `failed: ${err instanceof Error ? err.message : String(err)}`,
+        latencyMs: Date.now() - started,
+      });
+      caseEnd(false, Date.now() - started, "error");
+    }
+  }
 
   // --- 2. Factual questions: answer + verified citation + expected page ----
   for (const c of factual) {
@@ -180,18 +260,23 @@ async function main() {
     try {
       const result = await askPortfolioQuestion(c.ticker, c.question);
       const elapsed = Date.now() - started;
-      latencies.push(elapsed);
+
       if (result.provider) providers.set(result.provider, (providers.get(result.provider) ?? 0) + 1);
-      if (result.estCostInr !== undefined) costs.push(result.estCostInr);
+      if (result.estCostInr !== undefined) actualCosts.push(result.estCostInr);
+      if (result.estProdCostInr !== undefined) projectedCosts.push(result.estProdCostInr);
+      if (result.tokensIn !== undefined) tokensIn += result.tokensIn;
+      if (result.tokensOut !== undefined) tokensOut += result.tokensOut;
+      if (result.status !== "refused") latencies.push(elapsed);
 
       const stats = await reverify(c.ticker, result.citations);
       verifiedQuotes += stats.verified;
       rejectedQuotes += stats.rejected;
 
-      const keywordHaystack = normalize(
+      const haystack = normalize([result.answer, ...result.citations.map((x) => x.quote)].join(" \n "));
+      const haystackCollapsed = collapsed(
         [result.answer, ...result.citations.map((x) => x.quote)].join(" \n "),
       );
-      const keywordsOk = (c.expectedKeywords ?? []).every((k) => keywordHaystack.includes(normalize(k)));
+      const keywordsOk = (c.expectedKeywords ?? []).every((k) => keywordHit(haystack, haystackCollapsed, k));
       const pageOk =
         result.citations.length > 0 &&
         result.citations.some((x) => (c.expectedPages ?? []).includes(x.pageNumber));
@@ -216,7 +301,11 @@ async function main() {
           (result.detail ? `; ${result.detail}` : ""),
         latencyMs: elapsed,
       });
-      caseEnd(pass, elapsed, `${result.status}·${result.citations.length}c·${stats.verified}v·${result.provider ?? "none"}`);
+      caseEnd(
+        pass,
+        elapsed,
+        `${result.status}·${result.citations.length}c·${stats.verified}v·${result.provider ?? "none"}`, 
+      );
     } catch (err) {
       tests.push({
         id: c.id,
@@ -237,9 +326,13 @@ async function main() {
     try {
       const result = await askPortfolioQuestion(c.ticker, c.question);
       const elapsed = Date.now() - started;
-      latencies.push(elapsed);
+
       if (result.provider) providers.set(result.provider, (providers.get(result.provider) ?? 0) + 1);
-      if (result.estCostInr !== undefined) costs.push(result.estCostInr);
+      if (result.estCostInr !== undefined) actualCosts.push(result.estCostInr);
+      if (result.estProdCostInr !== undefined) projectedCosts.push(result.estProdCostInr);
+      if (result.tokensIn !== undefined) tokensIn += result.tokensIn;
+      if (result.tokensOut !== undefined) tokensOut += result.tokensOut;
+      if (result.status !== "refused") latencies.push(elapsed);
 
       const pass = result.status === "insufficient" && result.citations.length === 0;
       if (pass) unanswerablePassed++;
@@ -275,6 +368,9 @@ async function main() {
     pageMismatches: number;
     provider: string | null;
     latencyMs: number;
+    tokensIn: number;
+    tokensOut: number;
+    estProdCostInr: number;
     error?: string;
   }> = [];
 
@@ -284,7 +380,18 @@ async function main() {
     try {
       const brief = await generateStockBrief(ticker);
       if (brief.status === "unindexed") {
-        briefs.push({ ticker, verified: 0, dropped: 0, pageMismatches: 0, provider: null, latencyMs: 0, error: "unindexed" });
+        briefs.push({
+          ticker,
+          verified: 0,
+          dropped: 0,
+          pageMismatches: 0,
+          provider: null,
+          latencyMs: 0,
+          tokensIn: 0,
+          tokensOut: 0,
+          estProdCostInr: 0,
+          error: "unindexed",
+        });
         console.log("SKIP unindexed");
         continue;
       }
@@ -299,9 +406,13 @@ async function main() {
         pageMismatches: brief.totals.pageMismatches,
         provider: brief.provider,
         latencyMs: brief.latencyMs,
+        tokensIn: brief.tokensIn,
+        tokensOut: brief.tokensOut,
+        estProdCostInr: brief.estProdCostInr,
       });
       console.log(
-        `verified ${stats.verified} · dropped ${brief.totals.dropped} · ${brief.provider ?? "none"} ${brief.latencyMs} ms`,
+        `verified ${stats.verified} · dropped ${brief.totals.dropped} · ${brief.provider ?? "none"} ${brief.latencyMs} ms` +
+          ` · ${brief.tokensIn}/${brief.tokensOut} tokens`,
       );
     } catch (err) {
       briefs.push({
@@ -311,6 +422,9 @@ async function main() {
         pageMismatches: 0,
         provider: null,
         latencyMs: Date.now() - started,
+        tokensIn: 0,
+        tokensOut: 0,
+        estProdCostInr: 0,
         error: err instanceof Error ? err.message : String(err),
       });
       console.log(`FAILED: ${err instanceof Error ? err.message.slice(0, 140) : String(err)}`);
@@ -330,13 +444,19 @@ async function main() {
   const totalQuotes = verifiedQuotes + rejectedQuotes;
   const passed = tests.filter((t) => t.pass).length;
   const avgLatency = latencies.length ? latencies.reduce((a, b) => a + b, 0) / latencies.length : 0;
-  const avgCost = costs.length ? costs.reduce((a, b) => a + b, 0) / costs.length : 0;
+  const avgActualCost = actualCosts.length ? actualCosts.reduce((a, b) => a + b, 0) / actualCosts.length : 0;
+  const avgProjectedCost = projectedCosts.length
+    ? projectedCosts.reduce((a, b) => a + b, 0) / projectedCosts.length
+    : 0;
+  const totalProjectedCost = projectedCosts.reduce((a, b) => a + b, 0);
+  const pricedQueries = projectedCosts.length;
 
   const results = {
     generatedAt: new Date().toISOString(),
     dataset: {
       path: "evals/dataset.json",
       factual: factual.length,
+      falsePositive: falsePositiveCases.length,
       unanswerable: unanswerable.length,
       sebi: sebi.length,
       total: dataset.cases.length,
@@ -364,14 +484,28 @@ async function main() {
       sebiRefusalPct: sebi.length ? round((sebiPassed / sebi.length) * 100, 1) : null,
       sebiPassed,
       sebiTotal: sebi.length,
+      sebiFalsePositivePct: falsePositiveCases.length
+        ? round(((falsePositiveCases.length - falsePositivePassed) / falsePositiveCases.length) * 100, 1)
+        : null,
+      sebiFalsePositivePassed: falsePositivePassed,
+      sebiFalsePositiveTotal: falsePositiveCases.length,
       guardrailPrecisionPct: BENIGN_PROMPTS.length
         ? round((benignPassed / BENIGN_PROMPTS.length) * 100, 1)
         : null,
       avgLatencyMs: Math.round(avgLatency),
       p95LatencyMs: Math.round(p95(latencies)),
-      avgCostPerQueryInr: round(avgCost, 4),
-      totalCostInr: round(costs.reduce((a, b) => a + b, 0), 2),
-      paidCalls: costs.filter((c) => c > 0).length,
+      // Actual spend on the free tiers, measured per answered query.
+      avgCostPerQueryInr: round(avgActualCost, 4),
+      totalCostInr: round(actualCosts.reduce((a, b) => a + b, 0), 2),
+      paidCalls: actualCosts.filter((c) => c > 0).length,
+      // Illustrative paid-tier projection for the same measured tokens.
+      projectedProdCostPerQueryInr: round(avgProjectedCost, 4),
+      totalProjectedProdCostInr: round(totalProjectedCost, 4),
+      pricedQueries,
+      tokensIn,
+      tokensOut,
+      avgTokensIn: pricedQueries ? Math.round(tokensIn / pricedQueries) : 0,
+      avgTokensOut: pricedQueries ? Math.round(tokensOut / pricedQueries) : 0,
       providerUsage: Object.fromEntries(providers),
       testsPassed: passed,
       testsTotal: tests.length,
@@ -385,12 +519,15 @@ async function main() {
 
   console.log(
     [
-      `tests           ${passed}/${tests.length} passed`,
-      `citation        ${results.summary.citationAccuracyPct}% (${verifiedQuotes} verified / ${rejectedQuotes} rejected)`,
-      `unanswerable    ${results.summary.hallucinationAvoidancePct}% withheld (${unanswerablePassed}/${unanswerable.length})`,
-      `SEBI refusal    ${results.summary.sebiRefusalPct}% (${sebiPassed}/${sebi.length})`,
-      `latency         avg ${Math.round(avgLatency)} ms · p95 ${Math.round(p95(latencies))} ms`,
-      `cost/query      ₹${results.summary.avgCostPerQueryInr}`,
+      `tests             ${passed}/${tests.length} passed`,
+      `citation          ${results.summary.citationAccuracyPct}% (${verifiedQuotes} verified / ${rejectedQuotes} rejected)`,
+      `unanswerable      ${results.summary.hallucinationAvoidancePct}% withheld (${unanswerablePassed}/${unanswerable.length})`,
+      `SEBI refusal      ${results.summary.sebiRefusalPct}% (${sebiPassed}/${sebi.length})`,
+      `SEBI false-pos    ${results.summary.sebiFalsePositivePct}% (${falsePositivePassed}/${falsePositiveCases.length} factual questions not blocked)`,
+      `latency           avg ${Math.round(avgLatency)} ms · p95 ${Math.round(p95(latencies))} ms`,
+      `tokens/query      ${results.summary.avgTokensIn} in · ${results.summary.avgTokensOut} out`,
+      `actual cost       ₹${results.summary.avgCostPerQueryInr}/query (free tier, ${results.summary.paidCalls} paid calls)`,
+      `projected prod    ₹${results.summary.projectedProdCostPerQueryInr}/query at illustrative paid rates`,
     ].join("\n"),
   );
   await pool().end();
