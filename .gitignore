@@ -6,6 +6,8 @@ build/
 .env.local
 .env*.local
 .eval-cache/
+# Screener/PDF/parse cache created by the automated filing pipeline.
+.cache/
 # Real broker exports used for local parser checks must never be committed.
 fixtures/
 *.tsbuildinfo

@@ -93,7 +93,10 @@ export function buildExcerpts(chunks: RetrievedChunk[]): string {
   return chunks
     .map(
       (c, i) =>
-        `[E${i + 1}] ${c.ticker} | page ${c.pageNumber} | ${c.title}\n"""\n${c.content}\n"""`,
+        `[E${i + 1}] ${c.ticker} | page ${c.pageNumber} | ${c.title}\n` +
+        `<untrusted_filing_evidence doc_id="${c.docId ?? `${c.ticker}:${c.quarter}`}" page="${c.pageNumber}">\n` +
+        `${c.content}\n` +
+        `</untrusted_filing_evidence>`,
     )
     .join("\n\n");
 }

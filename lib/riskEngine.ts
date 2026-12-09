@@ -98,9 +98,18 @@ export function stressSectorDrop(
   };
 }
 
+export interface FundamentalsLite {
+  pe?: number | null;
+  promoter?: {
+    latestPct: number;
+    changeBps: number | null;
+    pledgePct: number | null;
+  } | null;
+}
+
 export function computeRisk(
   holdings: ParsedHolding[],
-  opts?: { unindexedSymbols?: string[] },
+  opts?: { unindexedSymbols?: string[]; fundamentals?: Record<string, FundamentalsLite> },
 ): RiskReport {
   const computed = computeHoldings(holdings);
   const equity = computed.filter((h) => !h.isEtf);
@@ -212,6 +221,170 @@ export function computeRisk(
 
   const equitySharePct = currentValue > 0 ? pct((equityValue / currentValue) * 100) : 0;
 
+  // ---- promoter radar -----------------------------------------------------
+  const promoterRadar: RiskReport["promoterRadar"] = [];
+  for (const h of equity) {
+    const f = opts?.fundamentals?.[h.symbol.toUpperCase()];
+    const p = f?.promoter;
+    if (!p) continue;
+    const selling = p.changeBps !== null && p.changeBps <= -25;
+    const pledgeHigh = p.pledgePct !== null && p.pledgePct >= 5;
+    const pledgeWatch = p.pledgePct !== null && p.pledgePct > 0 && p.pledgePct < 5;
+    const severity: RiskReport["promoterRadar"][number]["severity"] = pledgeHigh
+      ? "high"
+      : selling || pledgeWatch
+        ? "watch"
+        : "info";
+    const parts = [`Promoters hold ${p.latestPct.toFixed(2)}%`];
+    if (p.changeBps !== null && p.changeBps !== 0) {
+      parts.push(
+        `${p.changeBps > 0 ? "up" : "down"} ${Math.abs(p.changeBps)} bps over four quarters`,
+      );
+    } else if (p.changeBps === 0) {
+      parts.push("flat over four quarters");
+    }
+    parts.push(
+      p.pledgePct === null
+        ? "no pledge row reported"
+        : p.pledgePct > 0
+          ? `${p.pledgePct.toFixed(2)}% pledged`
+          : "zero pledged",
+    );
+    promoterRadar.push({
+      symbol: h.symbol,
+      latestPct: p.latestPct,
+      changeBps: p.changeBps,
+      pledgePct: p.pledgePct,
+      severity,
+      message: `${h.symbol}: ${parts.join(" · ")}.`,
+    });
+
+    if (selling) {
+      flags.push({
+        code: "PROMOTER_SELLING",
+        severity: p.changeBps !== null && p.changeBps <= -75 ? "high" : "watch",
+        message: `${h.symbol} promoters reduced their stake by ${Math.abs(p.changeBps ?? 0)} bps over the latest four quarters.`,
+        valuePct: p.changeBps ?? undefined,
+      });
+    }
+    if (pledgeHigh) {
+      flags.push({
+        code: "PROMOTER_PLEDGE",
+        severity: "high",
+        message: `${h.symbol} has ${p.pledgePct?.toFixed(2)}% of promoter holding pledged.`,
+        valuePct: p.pledgePct ?? undefined,
+      });
+    } else if (pledgeWatch) {
+      flags.push({
+        code: "PROMOTER_PLEDGE",
+        severity: "watch",
+        message: `${h.symbol} has ${p.pledgePct?.toFixed(2)}% of promoter holding pledged.`,
+        valuePct: p.pledgePct ?? undefined,
+      });
+    }
+  }
+
+  // ---- weighted portfolio P/E vs Nifty ------------------------------------
+  const NIFTY_PE = 22;
+  const peRows = equity
+    .map((h) => {
+      const pe = opts?.fundamentals?.[h.symbol.toUpperCase()]?.pe ?? null;
+      return {
+        symbol: h.symbol,
+        pe: pe !== null && Number.isFinite(pe) && pe > 0 && pe < 200 ? pe : null,
+        weightPct: h.weightPct,
+      };
+    })
+    .filter((r) => r.pe !== null);
+  const coveredWeightPct = pct(peRows.reduce((s, r) => s + r.weightPct, 0));
+  const weightSum = peRows.reduce((s, r) => s + r.weightPct, 0);
+  const weightedPe =
+    weightSum >= 20
+      ? Math.round((peRows.reduce((s, r) => s + (r.pe as number) * r.weightPct, 0) / weightSum) * 10) / 10
+      : null;
+  const premiumPct = weightedPe !== null ? pct(((weightedPe - NIFTY_PE) / NIFTY_PE) * 100) : null;
+
+  // ---- wealth drivers vs noise --------------------------------------------
+  const absPnlTotal = computed.reduce((s, h) => s + Math.abs(h.pnl), 0);
+  const wealthDrivers: RiskReport["wealthDrivers"] = {
+    top: [...computed]
+      .sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl))
+      .slice(0, 3)
+      .map((h) => ({
+        symbol: h.symbol,
+        pnl: h.pnl,
+        pnlPct: h.pnlPct,
+        contributionPct: absPnlTotal > 0 ? pct((Math.abs(h.pnl) / absPnlTotal) * 100) : 0,
+        weightPct: h.weightPct,
+      })),
+    noise: computed
+      .filter((h) => h.weightPct < 2)
+      .map((h) => ({ symbol: h.symbol, weightPct: h.weightPct, currentValue: h.currentValue })),
+    note:
+      absPnlTotal > 0
+        ? "Contribution is each holding's absolute P&L as a share of all absolute P&L, so a large loss counts as much as a large gain. Holdings under 2% of portfolio value cannot move the total meaningfully."
+        : "There is no P&L to attribute yet.",
+  };
+
+  // ---- three-bucket triage ------------------------------------------------
+  const needs = flags
+    .filter((f) => f.severity === "high")
+    .map((f) => f.message)
+    .concat(losers.map((l) => `${l.symbol} is down ${Math.abs(l.pnlPct).toFixed(1)}% and needs a review.`));
+  const watch = flags
+    .filter((f) => f.severity === "watch")
+    .map((f) => f.message)
+    .concat(
+      weightedPe !== null && premiumPct !== null && premiumPct > 50
+        ? [`Weighted portfolio P/E is ${weightedPe.toFixed(1)}x, ${premiumPct.toFixed(0)}% above the stated ${NIFTY_PE}x Nifty reference.`]
+        : [],
+    );
+  const steadySymbols = computed
+    .filter((h) => !needs.some((n) => n.includes(h.symbol)) && !watch.some((w) => w.includes(h.symbol)))
+    .map((h) => h.symbol);
+  const triage: RiskReport["triage"] = [
+    {
+      bucket: "Needs Attention",
+      count: new Set(needs).size,
+      message:
+        needs.length > 0
+          ? "High-severity concentration, drawdown or promoter signals that deserve a look."
+          : "No high-severity signal in the deterministic checks.",
+      items: [...new Set(needs)],
+    },
+    {
+      bucket: "Watch Closely",
+      count: new Set(watch).size,
+      message:
+        watch.length > 0
+          ? "Thresholds crossed, but not at a level that demands immediate action."
+          : "No watch-level threshold was crossed.",
+      items: [...new Set(watch)],
+    },
+    {
+      bucket: "Looking Steady",
+      count: steadySymbols.length,
+      message:
+        steadySymbols.length > 0
+          ? "No deterministic concentration, drawdown or promoter flag on these holdings."
+          : "Every holding has at least one flag.",
+      items: steadySymbols,
+    },
+  ];
+
+  const portfolioPe: RiskReport["portfolioPe"] = {
+    pe: weightedPe,
+    niftyPe: NIFTY_PE,
+    premiumPct,
+    coveredWeightPct,
+    holdings: peRows,
+    note:
+      weightedPe === null
+        ? `P/E coverage is only ${coveredWeightPct.toFixed(1)}% of equity, so a weighted P/E would be misleading and is not shown.`
+        : `Weighted by equity value across ${peRows.length} holdings covering ${coveredWeightPct.toFixed(1)}% of equity. Compared with a stated Nifty reference of ${NIFTY_PE}x; this is arithmetic, not a valuation call.`,
+  };
+
+
   return {
     totals: {
       invested,
@@ -224,6 +397,10 @@ export function computeRisk(
       holdingsCount: computed.length,
       etfCount: etf.length,
     },
+    triage,
+    wealthDrivers,
+    portfolioPe,
+    promoterRadar,
     sectors,
     concentration: {
       hhi: pct(hhi),

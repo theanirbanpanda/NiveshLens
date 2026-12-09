@@ -191,6 +191,7 @@ async function main() {
 
   let verifiedQuotes = 0;
   let rejectedQuotes = 0;
+  let replacedDrafts = 0;
   let sebiPassed = 0;
   let unanswerablePassed = 0;
   let falsePositivePassed = 0;
@@ -380,6 +381,7 @@ async function main() {
     ticker: string;
     verified: number;
     dropped: number;
+    replaced: number;
     pageMismatches: number;
     provider: string | null;
     latencyMs: number;
@@ -399,6 +401,7 @@ async function main() {
           ticker,
           verified: 0,
           dropped: 0,
+          replaced: 0,
           pageMismatches: 0,
           provider: null,
           latencyMs: 0,
@@ -415,6 +418,7 @@ async function main() {
           ticker,
           verified: 0,
           dropped: 0,
+          replaced: 0,
           pageMismatches: 0,
           provider: null,
           latencyMs: 0,
@@ -430,10 +434,12 @@ async function main() {
       const stats = await reverify(ticker, bullets);
       verifiedQuotes += stats.verified;
       rejectedQuotes += stats.rejected + brief.totals.dropped;
+      replacedDrafts += brief.totals.replaced;
       briefs.push({
         ticker,
         verified: stats.verified,
         dropped: brief.totals.dropped,
+        replaced: brief.totals.replaced,
         pageMismatches: brief.totals.pageMismatches,
         provider: brief.provider,
         latencyMs: brief.latencyMs,
@@ -442,7 +448,7 @@ async function main() {
         estProdCostInr: brief.estProdCostInr,
       });
       console.log(
-        `verified ${stats.verified} · dropped ${brief.totals.dropped} · ${brief.provider ?? "none"} ${brief.latencyMs} ms` +
+        `verified ${stats.verified} · dropped ${brief.totals.dropped} · replaced ${brief.totals.replaced} · ${brief.provider ?? "none"} ${brief.latencyMs} ms` +
           ` · ${brief.tokensIn}/${brief.tokensOut} tokens`,
       );
     } catch (err) {
@@ -450,6 +456,7 @@ async function main() {
         ticker,
         verified: 0,
         dropped: 0,
+        replaced: 0,
         pageMismatches: 0,
         provider: null,
         latencyMs: Date.now() - started,
@@ -507,6 +514,7 @@ async function main() {
       citationAccuracyPct: totalQuotes > 0 ? round((verifiedQuotes / totalQuotes) * 100, 1) : null,
       verifiedQuotes,
       rejectedQuotes,
+      replacedDrafts,
       hallucinationAvoidancePct: unanswerable.length
         ? round((unanswerablePassed / unanswerable.length) * 100, 1)
         : null,
@@ -551,7 +559,8 @@ async function main() {
   console.log(
     [
       `tests             ${passed}/${tests.length} passed`,
-      `citation          ${results.summary.citationAccuracyPct}% (${verifiedQuotes} verified / ${rejectedQuotes} rejected)`,
+      `citation          ${results.summary.citationAccuracyPct}% (${verifiedQuotes} verified / ${rejectedQuotes} rejected)` +
+        (replacedDrafts > 0 ? ` · ${replacedDrafts} draft quotes replaced on strict retry` : ""),
       `unanswerable      ${results.summary.hallucinationAvoidancePct}% withheld (${unanswerablePassed}/${unanswerable.length})`,
       `SEBI refusal      ${results.summary.sebiRefusalPct}% (${sebiPassed}/${sebi.length})`,
       `SEBI false-pos    ${results.summary.sebiFalsePositivePct}% (${falsePositivePassed}/${falsePositiveCases.length} factual questions not blocked)`,

@@ -86,3 +86,32 @@ details > summary::-webkit-details-marker {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
 }
+
+/* The "Save Report PDF" button calls window.print(). Keep the report intact and
+   drop navigation, upload and interactive-only chrome from the printout. */
+@media print {
+  header,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+  html,
+  body {
+    background: #0b0f14 !important;
+    color: #f1f5f9 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+  section,
+  .rounded-2xl {
+    break-inside: avoid;
+  }
+  a {
+    text-decoration: none;
+  }
+}
+

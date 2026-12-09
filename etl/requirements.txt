@@ -1,0 +1,6 @@
+requests>=2.32,<3
+psycopg[binary]>=3.2,<4
+pypdf>=5.1,<6
+# Optional: Cloudflare R2 is S3-compatible. Without boto3 the ETL warns and
+# stores filing PDFs in .cache/etl instead of R2.
+boto3>=1.35,<2

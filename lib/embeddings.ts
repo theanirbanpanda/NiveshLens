@@ -22,6 +22,10 @@ function assertVector(v: number[], where: string): number[] {
 
 export async function embedDocuments(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
+  return embedDocumentsInner(texts);
+}
+
+async function embedDocumentsInner(texts: string[]): Promise<number[][]> {
   const key = requireEnv("GEMINI_API_KEY");
   const out: number[][] = [];
 
@@ -30,19 +34,41 @@ export async function embedDocuments(texts: string[]): Promise<number[][]> {
   // the server's own retry hint instead of guessing.
   for (let i = 0; i < texts.length; i += 90) {
     const slice = texts.slice(i, i + 90);
-    const json = await postWithRetry<EmbedResponse>(ENDPOINT, key, {
-      requests: slice.map((text) => ({
-        model: `models/${MODEL}`,
-        content: { parts: [{ text }] },
-        taskType: "RETRIEVAL_DOCUMENT",
-        outputDimensionality: EMBEDDING_DIM,
-      })),
+    const json = await withEmbedLock(async () => {
+      await waitForBatchSlot();
+      const response = await postWithRetry<EmbedResponse>(ENDPOINT, key, {
+        requests: slice.map((text) => ({
+          model: `models/${MODEL}`,
+          content: { parts: [{ text }] },
+          taskType: "RETRIEVAL_DOCUMENT",
+          outputDimensionality: EMBEDDING_DIM,
+        })),
+      });
+      lastBatchAt = Date.now();
+      return response;
     });
     if (!json.embeddings) throw new Error("Embedding response contained no vectors");
     for (const e of json.embeddings) out.push(assertVector(e.values, "document"));
     if (i + 90 < texts.length) await sleep(61_000);
   }
   return out;
+}
+
+// One chain for the whole process: an embedding call waits for the previous
+// call (and its required inter-batch gap) before it starts.
+let embedChain: Promise<unknown> = Promise.resolve();
+let lastBatchAt = 0;
+const BATCH_GAP_MS = 61_000;
+
+async function withEmbedLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = embedChain.then(fn, fn);
+  embedChain = run.catch(() => undefined);
+  return run;
+}
+
+async function waitForBatchSlot(): Promise<void> {
+  const wait = lastBatchAt + BATCH_GAP_MS - Date.now();
+  if (wait > 0) await sleep(wait);
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -75,19 +101,23 @@ async function postWithRetry<T extends { error?: { message?: string } }>(
 }
 
 export async function embedQuery(text: string): Promise<number[]> {
-  const key = requireEnv("GEMINI_API_KEY");
-  const json = await postWithRetry<{ embedding?: { values: number[] }; error?: { message?: string } }>(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:embedContent`,
-    key,
-    {
-      model: `models/${MODEL}`,
-      content: { parts: [{ text }] },
-      taskType: "RETRIEVAL_QUERY",
-      outputDimensionality: EMBEDDING_DIM,
-    },
-  );
-  if (!json.embedding) throw new Error("Query embedding response contained no vector");
-  return assertVector(json.embedding.values, "query");
+  return withEmbedLock(async () => {
+    const key = requireEnv("GEMINI_API_KEY");
+    // A query is a single request, so it does not need the 90-request batch
+    // gap; it only waits for any in-flight document batch to finish.
+    const json = await postWithRetry<{ embedding?: { values: number[] }; error?: { message?: string } }>(
+      `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:embedContent`,
+      key,
+      {
+        model: `models/${MODEL}`,
+        content: { parts: [{ text }] },
+        taskType: "RETRIEVAL_QUERY",
+        outputDimensionality: EMBEDDING_DIM,
+      },
+    );
+    if (!json.embedding) throw new Error("Query embedding response contained no vector");
+    return assertVector(json.embedding.values, "query");
+  });
 }
 
 export function toPgVector(v: number[]): string {

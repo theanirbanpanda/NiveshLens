@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { parsePortfolioFile, type ColumnKey } from "@/lib/parser";
 import { computeHoldings, computeRisk, reconcile } from "@/lib/riskEngine";
+import {
+  computeSurveillance,
+  instrumentsForHoldings,
+  resolveHoldings,
+} from "@/lib/instrumentResolver";
 import { indexedTickers } from "@/lib/corpus";
+import { fundamentalsForTickers } from "@/lib/stockIntel";
 import { isDatabaseUnavailable } from "@/lib/db";
 
 export const runtime = "nodejs";
@@ -94,6 +100,30 @@ export async function POST(request: Request) {
     );
   }
 
+  // Resolve every row against the canonical instrument master: ISIN first,
+  // then symbol, then a suffix-stripped symbol (`GOLDIETF-E` -> `GOLDIETF`).
+  // This happens before indexing checks so aliases cannot be badged unindexed.
+  let instruments: Awaited<ReturnType<typeof instrumentsForHoldings>>;
+  try {
+    instruments = await instrumentsForHoldings(parsed.holdings);
+  } catch (err) {
+    if (isDatabaseUnavailable(err)) {
+      return NextResponse.json(
+        {
+          status: "error",
+          error: "DATABASE_UNAVAILABLE",
+          detail: "database_unavailable",
+          message:
+            "Your file was read, but the instrument master is unavailable, so ISIN resolution and surveillance exposure cannot be verified. Retry in a moment.",
+        },
+        { status: 503 },
+      );
+    }
+    throw err;
+  }
+  const resolved = resolveHoldings(parsed.holdings, instruments);
+  parsed.holdings = resolved.holdings.map(({ instrument: _instrument, ...holding }) => holding);
+
   // Never badge every holding "unindexed" because Postgres was unreachable.
   // The UI shows an honest retry banner instead.
   let indexed: Set<string>;
@@ -120,11 +150,46 @@ export async function POST(request: Request) {
     .map((h) => h.symbol.toUpperCase())
     .filter((s) => !indexed.has(s));
 
-  const risk = reconcile(computeRisk(parsed.holdings, { unindexedSymbols: unindexed }), parsed.meta.brokerSummary);
-  const holdings = computeHoldings(parsed.holdings).map((h) => ({
+  let fundamentals: Awaited<ReturnType<typeof fundamentalsForTickers>> = {};
+  try {
+    fundamentals = await fundamentalsForTickers(parsed.holdings.filter((h) => !h.isEtf).map((h) => h.symbol));
+  } catch (err) {
+    if (isDatabaseUnavailable(err)) {
+      return NextResponse.json(
+        {
+          status: "error",
+          error: "DATABASE_UNAVAILABLE",
+          detail: "database_unavailable",
+          message:
+            "Your file was read, but cached fundamentals are unavailable, so the P/E and promoter checks cannot run. Retry in a moment.",
+        },
+        { status: 503 },
+      );
+    }
+    throw err;
+  }
+
+  const risk = reconcile(
+    computeRisk(parsed.holdings, { unindexedSymbols: unindexed, fundamentals }),
+    parsed.meta.brokerSummary,
+  );
+  const computedHoldings = computeHoldings(parsed.holdings);
+  const holdings = computedHoldings.map((h) => ({
     ...h,
     indexed: indexed.has(h.symbol.toUpperCase()),
   }));
+
+  // Live surveillance exposure: ASM/GSM flag and trade-to-trade series, in
+  // rupees and as a share of total portfolio value. Deterministic, no model.
+  risk.surveillance = computeSurveillance(
+    computedHoldings.map((h) => ({
+      symbol: h.symbol,
+      isin: h.isin || instruments.get(h.symbol.toUpperCase())?.isin || "",
+      currentValue: h.currentValue,
+      weightPct: h.weightPct,
+    })),
+    instruments,
+  );
 
   return NextResponse.json({
     meta: parsed.meta,

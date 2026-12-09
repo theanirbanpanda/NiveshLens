@@ -69,7 +69,7 @@ function printRow(row: HopRow): void {
 
 async function runHop(
   label: string,
-  expectedProvider: "groq" | "openrouter",
+  expectedProvider: "groq" | "cloudflare" | "openrouter",
   breakCredentials: () => void,
 ): Promise<HopRow> {
   const model = MODEL_CHAIN.find((h) => h.provider === expectedProvider)!.model;
@@ -128,6 +128,11 @@ async function main() {
     process.env.OPENROUTER_API_KEY = realKeys.openrouter;
   };
 
+  // Tier 2B sits between Groq and OpenRouter. It is optional infrastructure: if
+  // Cloudflare is configured the proof must land there, otherwise OpenRouter.
+  const tier2b = Boolean(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN);
+  const expectedThird = tier2b ? "cloudflare" : "openrouter";
+
   console.log("NiveshLens fallback proof · live providers, no mocks");
   console.log(
     `chain: ${MODEL_CHAIN.map((h) => `${h.provider}(${h.model})`).join(" → ")} · timeout ${TIMEOUT_MS} ms\n`,
@@ -144,7 +149,13 @@ async function main() {
   );
 
   rows.push(
-    await runHop("Hop 3 · OpenRouter answers after Gemini and Groq are force-failed", "openrouter", breakAll),
+    await runHop(
+      tier2b
+        ? "Hop 3 · Cloudflare Workers AI answers after Gemini and Groq are force-failed"
+        : "Hop 4 · OpenRouter answers after Gemini and Groq are force-failed",
+      expectedThird,
+      breakAll,
+    ),
   );
 
   // Restore for anything else that runs in this process.

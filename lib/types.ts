@@ -119,6 +119,64 @@ export interface RiskReport {
     holdingsCount: number;
     etfCount: number;
   };
+  /** Three-bucket triage. Deterministic thresholds, no model. */
+  triage: Array<{
+    bucket: "Needs Attention" | "Watch Closely" | "Looking Steady";
+    count: number;
+    message: string;
+    items: string[];
+  }>;
+  /** Holdings that actually move the portfolio vs sub-2% noise. */
+  wealthDrivers: {
+    top: Array<{
+      symbol: string;
+      pnl: number;
+      pnlPct: number;
+      contributionPct: number;
+      weightPct: number;
+    }>;
+    noise: Array<{ symbol: string; weightPct: number; currentValue: number }>;
+    note: string;
+  };
+  /** Weighted portfolio P/E vs the stated Nifty reference, with coverage. */
+  portfolioPe: {
+    pe: number | null;
+    niftyPe: number;
+    premiumPct: number | null;
+    coveredWeightPct: number;
+    holdings: Array<{ symbol: string; pe: number | null; weightPct: number }>;
+    note: string;
+  };
+  /** Promoter holding / pledge changes from the latest four quarters. */
+  promoterRadar: Array<{
+    symbol: string;
+    latestPct: number;
+    changeBps: number | null;
+    pledgePct: number | null;
+    severity: "info" | "watch" | "high";
+    message: string;
+  }>;
+  /**
+   * ASM/GSM surveillance and trade-to-trade exposure, resolved from the
+   * instrument master. Optional because a database without instruments data
+   * cannot make the claim.
+   */
+  surveillance?: {
+    totalInr: number;
+    totalPct: number;
+    asmInr: number;
+    asmPct: number;
+    t2tInr: number;
+    t2tPct: number;
+    rows: Array<{
+      symbol: string;
+      isin: string;
+      currentValue: number;
+      weightPct: number;
+      category: string;
+      reason: "ASM/GSM" | "T2T series" | "ASM/GSM + T2T";
+    }>;
+  };
   sectors: SectorSlice[];
   concentration: {
     /** Herfindahl-Hirschman index over equity sectors, 0..1. */
@@ -141,7 +199,9 @@ export interface RiskReport {
       | "TOP3_OVER_60"
       | "ETF_HEAVY"
       | "UNINDEXED_HOLDINGS"
-      | "LOSS_OVER_25";
+      | "LOSS_OVER_25"
+      | "PROMOTER_SELLING"
+      | "PROMOTER_PLEDGE";
     severity: "info" | "watch" | "high";
     message: string;
     valuePct?: number;

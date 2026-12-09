@@ -61,6 +61,7 @@ interface Results {
     ticker: string;
     verified: number;
     dropped: number;
+    replaced?: number;
     pageMismatches: number;
     provider: string | null;
     latencyMs: number;
@@ -214,6 +215,76 @@ export default function EvalsPage() {
           </p>
 
           <section className="rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
+            <div className="flex flex-col gap-1 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between">
+              <h2 className="text-sm font-semibold text-slate-100">How a brief is produced</h2>
+              <span className="text-[11px] text-slate-500">No manual PDF upload · no mocked source</span>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  step: "01",
+                  title: "Discover",
+                  body: "A static NSE/ISIN → BSE map resolves the company. Screener.in consolidated pages are read first, with BSE Reg-30 as the fallback. The latest transcript wins; an investor presentation is used only when no transcript exists.",
+                },
+                {
+                  step: "02",
+                  title: "Parse",
+                  body: "unpdf extracts page-preserving text. If a page averages under 150 characters, the PDF is treated as scanned and sent to LlamaParse OCR. If both fail, the stock is marked no_filing_available—never a user prompt.",
+                },
+                {
+                  step: "03",
+                  title: "Verify",
+                  body: "Every quote is matched character-for-character against the page-bounded chunk in Postgres. The model's page number is replaced by the chunk's page; a quote that is not found is dropped, not softened.",
+                },
+                {
+                  step: "04",
+                  title: "Reconcile",
+                  body: "All money is deterministic arithmetic on the uploaded holdings file. Sector denominators, weighted P/E, stress loss and promoter flags are computed in code, never authored by a model.",
+                },
+              ].map((item) => (
+                <div key={item.step} className="min-w-0 rounded-xl border border-white/10 bg-[#0B0F14] p-3">
+                  <p className="money text-[10px] text-emerald-400">{item.step}</p>
+                  <p className="mt-1 text-xs font-semibold text-slate-200">{item.title}</p>
+                  <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-400">{item.body}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
+            <h2 className="text-sm font-semibold text-slate-100">Trust boundaries</h2>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {[
+                {
+                  title: "Quote or nothing",
+                  body: "No bullet, guidance line or answer reaches the UI unless its quote exists verbatim in the cited chunk. Absence is shown as withheld.",
+                },
+                {
+                  title: "SEBI guardrail first",
+                  body: "Advice intent is checked before retrieval. The rules layer is deterministic; a model classifier runs only for ambiguous personal-finance questions, and fails closed.",
+                },
+                {
+                  title: "Holdings stay in memory",
+                  body: "The uploaded file is parsed in the request and never persisted. There is no auth, no holdings table and no email/WhatsApp alert.",
+                },
+                {
+                  title: "Honest failure",
+                  body: "Database outages return HTTP 503. Exhausted model chains return an error instead of a fabricated brief. A stock with no filing says so.",
+                },
+              ].map((item) => (
+                <div key={item.title} className="min-w-0 rounded-xl border border-white/10 bg-[#0B0F14] p-3">
+                  <p className="text-xs font-semibold text-slate-200">{item.title}</p>
+                  <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-400">{item.body}</p>
+                </div>
+              ))}
+            </div>
+            <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
+              The eval below re-reads every cited chunk from Postgres by id and re-runs the string match. It does
+              not trust the product's own verifier.
+            </p>
+          </section>
+
+          <section className="rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
             <h2 className="text-sm font-semibold text-slate-100">Indexed corpus</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
               {data.corpus.totalDocuments} NSE earnings-call transcripts · {data.corpus.totalChunks} page-bounded
@@ -259,15 +330,17 @@ export default function EvalsPage() {
               <h2 className="text-sm font-semibold text-slate-100">Growth + Risk brief validation</h2>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
                 Each bullet is re-checked against the cited chunk in Postgres. Dropped counts quotes the model
-                proposed that failed verbatim verification; they never reach the UI.
+                proposed that failed verbatim verification; they never reach the UI. Replaced counts rejected
+                drafts that a strict retry swapped for a verified quote.
               </p>
               <div className="mt-3 overflow-x-auto">
-                <table className="w-full min-w-[460px] text-left text-xs">
+                <table className="w-full min-w-[530px] text-left text-xs">
                   <thead className="text-slate-500">
                     <tr className="border-b border-white/10">
                       <th className="py-2 pr-3 font-medium">Ticker</th>
                       <th className="py-2 pr-3 text-right font-medium">Verified</th>
                       <th className="py-2 pr-3 text-right font-medium">Dropped</th>
+                      <th className="py-2 pr-3 text-right font-medium">Replaced</th>
                       <th className="py-2 pr-3 text-right font-medium">Page fixes</th>
                       <th className="py-2 text-right font-medium">Provider</th>
                     </tr>
@@ -278,6 +351,7 @@ export default function EvalsPage() {
                         <td className="py-2 pr-3 font-medium text-slate-200">{b.ticker}</td>
                         <td className="money py-2 pr-3 text-right text-emerald-400">{b.verified}</td>
                         <td className="money py-2 pr-3 text-right text-slate-400">{b.dropped}</td>
+                        <td className="money py-2 pr-3 text-right text-slate-400">{b.replaced ?? 0}</td>
                         <td className="money py-2 pr-3 text-right text-slate-400">{b.pageMismatches}</td>
                         <td className="py-2 text-right text-slate-400">
                           {b.error ? (

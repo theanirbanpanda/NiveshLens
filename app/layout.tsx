@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import "./globals.css";
+import { SaveReportButton } from "./save-report-button";
 
 export const metadata: Metadata = {
   title: "NiveshLens — Own your stocks with open eyes",
@@ -30,16 +31,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 NiveshLens
               </span>
             </Link>
-            <nav className="flex shrink-0 items-center gap-4 text-sm">
-              <Link href="/" className="text-slate-400 transition hover:text-slate-100">
+            <nav className="flex shrink-0 items-center gap-2 text-sm sm:gap-4">
+              <Link href="/" className="hidden text-slate-400 transition hover:text-slate-100 sm:block">
                 Portfolio
               </Link>
               <Link
                 href="/evals"
                 className="rounded-full border border-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-emerald-400/40 hover:text-emerald-400"
               >
-                Eval Proof
+                Eval &amp; Trust Proof
               </Link>
+              <span className="block">
+                <SaveReportButton />
+              </span>
             </nav>
           </div>
         </header>

@@ -1,12 +1,21 @@
 import { NextResponse } from "next/server";
-import { generateStockBrief } from "@/lib/agents";
+import { readBriefCache } from "@/lib/stockIntel";
+import { ingestOnDemand } from "@/lib/ingestOnDemand";
 import { AllProvidersFailed } from "@/lib/llm";
 import { isDatabaseUnavailable } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
+/**
+ * Deep-dive brief.
+ *
+ * Cache-first by design: `scripts/precompute-briefs.ts` writes `brief_cache`
+ * with the verified brief, fundamentals and recent announcements, so opening a
+ * drawer is a primary-key read. Only a genuinely uncached stock pays for the
+ * full pipeline.
+ */
 export async function POST(request: Request) {
   let body: { ticker?: unknown };
   try {
@@ -21,33 +30,76 @@ export async function POST(request: Request) {
   }
 
   try {
-    const brief = await generateStockBrief(ticker);
-    if (brief.status === "error") {
+    const cached = await readBriefCache(ticker);
+    if (cached?.payload.brief) {
       return NextResponse.json(
         {
-          status: "error",
-          error: "DATABASE_UNAVAILABLE",
-          detail: "database_unavailable",
-          message:
-            "The transcript database is temporarily unavailable, so no brief can be verified right now. Retry in a moment.",
+          ...cached.payload.brief,
+          fundamentals: cached.payload.fundamentals,
+          announcements: cached.payload.announcements,
+          filings: cached.payload.filings,
+          source: cached.payload.source,
+          cached: true,
+          cachedAt: cached.payload.cachedAt,
         },
-        { status: 503 },
+        { headers: { "cache-control": "no-store" } },
       );
     }
-    if (brief.status === "unindexed") {
+
+    const result = await ingestOnDemand(ticker);
+    if (result.status === "unsupported") {
       return NextResponse.json(
         {
           error: "NOT_INDEXED",
-          reason: brief.reason,
+          reason: result.error,
           message:
-            brief.reason === "etf"
+            result.error === "etf_has_no_earnings_call"
               ? `${ticker} is an ETF and has no earnings call, so no brief is generated.`
-              : `No earnings-call transcript is indexed for ${ticker}. NiveshLens will not write a brief from general knowledge, so none is shown.`,
+              : `No earnings-call transcript is available for ${ticker}.`,
         },
         { status: 404 },
       );
     }
-    return NextResponse.json(brief);
+    if (result.status === "error") {
+      return NextResponse.json(
+        {
+          status: "error",
+          error: result.error === "database_unavailable" ? "DATABASE_UNAVAILABLE" : "BRIEF_FAILED",
+          detail: result.error,
+          message:
+            result.error === "database_unavailable"
+              ? "The transcript database is temporarily unavailable. Retry in a moment."
+              : "The stock could not be indexed, so no brief is shown rather than an unverified one.",
+        },
+        { status: result.error === "database_unavailable" ? 503 : 502 },
+      );
+    }
+    if (!result.brief) {
+      return NextResponse.json(
+        {
+          error: "NO_FILING_AVAILABLE",
+          status: result.status,
+          message:
+            result.status === "no_filing_available"
+              ? `No transcript or investor presentation was available for ${ticker}, so no brief can be verified.`
+              : `The filing for ${ticker} was indexed, but the model chain could not produce a verified brief. Fundamentals are still shown.`,
+          fundamentals: result.fundamentals,
+          announcements: result.announcements,
+          warnings: result.warnings,
+        },
+        { status: 404 },
+      );
+    }
+
+    return NextResponse.json(
+      {
+        ...result.brief,
+        fundamentals: result.fundamentals,
+        announcements: result.announcements,
+        cached: false,
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
   } catch (err) {
     if (isDatabaseUnavailable(err)) {
       return NextResponse.json(

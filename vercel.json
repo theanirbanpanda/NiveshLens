@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["bom1"],
+  "fluid": true,
+  "functions": {
+    "app/api/analyze-portfolio/route.ts": { "maxDuration": 300, "memory": 1024 },
+    "app/api/stock-brief/route.ts": { "maxDuration": 300, "memory": 1024 },
+    "app/api/ask/route.ts": { "maxDuration": 300, "memory": 1024 },
+    "app/api/ask-portfolio/route.ts": { "maxDuration": 300, "memory": 1024 },
+    "app/api/index-stock/route.ts": { "maxDuration": 300, "memory": 1024 },
+    "app/api/portfolio-flags/route.ts": { "maxDuration": 300, "memory": 1024 }
+  }
+}

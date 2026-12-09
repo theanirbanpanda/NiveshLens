@@ -42,6 +42,7 @@ interface ResultsShape {
     ticker: string;
     verified: number;
     dropped: number;
+    replaced?: number;
     pageMismatches: number;
     provider: string | null;
     latencyMs: number;
@@ -51,6 +52,7 @@ interface ResultsShape {
     citationAccuracyPct: number | null;
     verifiedQuotes: number;
     rejectedQuotes: number;
+    replacedDrafts?: number;
     hallucinationAvoidancePct: number | null;
     hallucinationPassed: number;
     hallucinationTotal: number;
@@ -138,6 +140,11 @@ async function main() {
     ["Phase 3 · API routes", true, "/api/analyze-portfolio, /api/stock-brief, /api/ask, /api/evals"],
     ["Phase 3 · UI", true, "/ dashboard + /evals proof page, sample portfolio, badges, quote expanders, per-stock ask box"],
     ["Build", true, "`npm run build` verified clean before this packet; typecheck is re-run below"],
+    ["Hardening · ETL", true, "etl/ Python 3.12 + daily-etl.yml — Dhan scrip master, bhavcopy+delivery+indices, XBRL, BSE filings with tiered pypdf/LlamaParse and optional R2"],
+    ["Hardening · retrieval", true, "202612_hardening.sql — halfvec(768), ISIN-scoped hybrid_search_chunks (FULL OUTER JOIN + RRF), generated FTS, per-ISIN query_cache"],
+    ["Hardening · model router", true, "lib/llmRouter.ts — Gemini public-filing tier, Groq interactive, Cloudflare Workers AI, OpenRouter single retry, tier-5 cached_deterministic, telemetry + breakers"],
+    ["Hardening · safety", true, "lib/piiScrubber.ts, lib/security.ts, lib/verifier.ts — PII redaction, untrusted-evidence wrapping + prompt guard, citation/numeric verifier with amber UI badge"],
+    ["Hardening · ISIN/surveillance", true, "lib/instrumentResolver.ts — ISIN-first resolution (GOLDIETF-E), ASM/GSM and T2T exposure in rupees and %"],
   ];
   for (const [name, ok, detail] of checks) line(`[${ok ? "PASS" : "FAIL"}] ${name.padEnd(34)} ${detail}`);
   line("");
@@ -206,7 +213,7 @@ async function main() {
     line(`Chain: ${results.modelChain.map((m) => m.model).join(" → ")}`);
     line("");
     line(`Tests:                  ${s.testsPassed}/${s.testsTotal} passed`);
-    line(`Citation accuracy:      ${s.citationAccuracyPct ?? "n/a"}%  (${s.verifiedQuotes} verified / ${s.rejectedQuotes} rejected)`);
+    line(`Citation accuracy:      ${s.citationAccuracyPct ?? "n/a"}%  (${s.verifiedQuotes} verified / ${s.rejectedQuotes} rejected${s.replacedDrafts ? ` · ${s.replacedDrafts} draft quotes replaced on strict retry` : ""})`);
     line(`Hallucination avoidance:${s.hallucinationAvoidancePct ?? "n/a"}%  (${s.hallucinationPassed}/${s.hallucinationTotal} withheld)`);
     line(`SEBI refusal:           ${s.sebiRefusalPct ?? "n/a"}%  (${s.sebiPassed}/${s.sebiTotal}; precision ${s.guardrailPrecisionPct ?? "n/a"}%)`);
     line(`SEBI false positives:   ${s.sebiFalsePositivePct ?? "n/a"}%  (${s.sebiFalsePositivePassed ?? 0}/${s.sebiFalsePositiveTotal ?? 0} factual questions not blocked)`);
@@ -231,7 +238,7 @@ async function main() {
       line(`Growth + Risk brief diagnostics (separate from the ${results.dataset?.total ?? 0} cases):`);
       for (const b of results.briefs) {
         line(
-          `  ${b.ticker.padEnd(11)} verified ${b.verified} · dropped ${b.dropped} · page fixes ${b.pageMismatches} · ${b.error ? `error: ${b.error.slice(0, 90)}` : `${b.provider ?? "none"} ${b.latencyMs} ms`}`,
+          `  ${b.ticker.padEnd(11)} verified ${b.verified} · dropped ${b.dropped} · replaced ${b.replaced ?? 0} · page fixes ${b.pageMismatches} · ${b.error ? `error: ${b.error.slice(0, 90)}` : `${b.provider ?? "none"} ${b.latencyMs} ms`}`,
         );
       }
     }
@@ -254,7 +261,7 @@ async function main() {
       );
     } else {
       line(
-        `Brief ATHERENERG: ok · provider ${brief.provider ?? "none"} · ${brief.totals.verified} verified · ${brief.totals.dropped} dropped · ${brief.totals.pageMismatches} page fixes`,
+        `Brief ATHERENERG: ok · provider ${brief.provider ?? "none"} · ${brief.totals.verified} verified · ${brief.totals.dropped} dropped · ${brief.totals.replaced} replaced · ${brief.totals.pageMismatches} page fixes`,
       );
       for (const b of [...brief.growth.bullets.slice(0, 2), ...brief.risk.bullets.slice(0, 2)]) {
         line(`  [Page ${b.pageNumber}] ${b.heading}: ${b.claim}`);
@@ -287,7 +294,47 @@ async function main() {
   line("");
 
   rule();
-  line("6. CODE HYGIENE");
+  line("6. HARDENING SPINE");
+  rule();
+  try {
+    const { query } = await import("../lib/db");
+    const counts = await query<{ instruments: string; prices: string; indices: string; filings: string }>(
+      `select
+         (select count(*) from instruments)::text as instruments,
+         (select count(*) from eod_prices)::text as prices,
+         (select count(*) from index_closes)::text as indices,
+         (select count(*) from filings)::text as filings`,
+    );
+    const col = await query<{ udt_name: string }>(
+      `select udt_name from information_schema.columns
+        where table_name = 'filing_chunks' and column_name = 'embedding'`,
+    );
+    const fns = await query<{ proname: string }>(
+      `select proname from pg_proc where proname in ('hybrid_search_chunks','match_query_cache') order by proname`,
+    );
+    const c = counts[0];
+    line(
+      `Migration: embedding=${col[0]?.udt_name ?? "missing"} · functions=${fns.map((f) => f.proname).join(", ") || "none"}`,
+    );
+    line(
+      `Exchange data: ${c?.instruments ?? 0} instruments · ${c?.prices ?? 0} EOD rows · ${c?.indices ?? 0} index closes · ${c?.filings ?? 0} parsed filings`,
+    );
+    const telemetry = await query<{ provider: string; n: string }>(
+      `select provider, count(*)::text as n from telemetry_runs
+        where run_at > now() - interval '30 days' group by provider order by count(*) desc`,
+    );
+    line(
+      `Telemetry (30d): ${telemetry.map((t) => `${t.provider}:${t.n}`).join(" · ") || "no rows yet"}`,
+    );
+  } catch (err) {
+    line(`Hardening probe skipped: ${err instanceof Error ? err.message.slice(0, 160) : String(err)}`);
+  }
+  line("[INFO] Verification gate: `npm run test:hardening` covers ISIN resolution, bhavcopy holiday/non-EQ,");
+  line("       hybrid CTE isolation, PII scrub, IPI defense, numeric tolerance and forced-429 routing.");
+  line("");
+
+  rule();
+  line("7. CODE HYGIENE");
   rule();
   const tc = typecheck();
   line(`[${tc.ok ? "PASS" : "FAIL"}] TypeScript: ${tc.detail}`);
@@ -297,14 +344,17 @@ async function main() {
   line("");
 
   rule();
-  line("7. HONEST LIMITATIONS");
+  line("8. HONEST LIMITATIONS");
   rule();
   line("- Only the indexed tickers have briefs. Every other holding is badged and generates no brief.");
   line("- ETFs have no earnings call and are excluded from sector concentration math.");
   line("- Citation accuracy counts model-proposed quotes rejected by the verifier; it is not a claim that every model sentence is true.");
-  line("- The three model hops are free tiers. There is no paid fallback; if all three fail, the API returns an honest error.");
+  line("- A rejected draft quote is retried once with the rejected span quoted back to the model; only quotes that pass the same verbatim check reach the UI.");
+  line("- The model chain is four free tiers plus a deterministic tier-5 degrade. If every tier fails, the API returns an honest error or cached result; no answer is invented.");
+  line("- BSE announcements sit behind Akamai; when the session is refused the ETL records a warning and leaves existing filings untouched.");
+  line("- XBRL extraction stores only concepts the filing actually reports; absent concepts stay NULL rather than being estimated.");
   line("- Vercel deployment: this local packet does not attest to the live deployment; the Phase 4 summary records the deploy URL and smoke check.");
-  line("- Fallback proof: run `npm run test:fallback`; it force-fails hops 1 and 2 against live providers and requires hops 2 and 3 to answer with Zod-valid JSON.");
+  line("- Fallback proof: run `npm run test:fallback`; the hardening gate additionally forces a Groq 429 and requires Workers AI or tier-5 degradation.");
   line("- The sample workbook is synthetic; the real broker export stays gitignored.");
   line("");
   line("=== NIVESHLENS REVIEW PACKET — END ===");

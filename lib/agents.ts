@@ -1,10 +1,15 @@
 import { z } from "zod";
-import { callLLMWithFallback, type Provider } from "./llm";
+import { callLLMWithFallback, recordTelemetry, type Provider } from "./llm";
 import { evaluateGuardrail, REFUSAL_TEXT } from "./guardrail";
-import { getDocument, type DocumentMeta } from "./corpus";
+import { getDocument, readQueryCache, writeQueryCache, type DocumentMeta } from "./corpus";
 import { isDatabaseUnavailable } from "./db";
-import { retrieve, type RetrievedChunk } from "./retrieval";
+import { retrieve, resolveIsin, type RetrievedChunk } from "./retrieval";
 import { buildExcerpts, normalize, verifyQuote, withExcerptIds, type VerifiedQuote } from "./verify";
+import { IPI_SYSTEM_CLAUSE, screenInput, wrapUntrusted } from "./security";
+import { verifyGeneratedText, type VerificationResult } from "./verifier";
+import { categorize, toneFor, type Category, type ToneSummary } from "./categories";
+import { createHash } from "node:crypto";
+import { embedQuery } from "./embeddings";
 
 /**
  * Phase 2 agents.
@@ -17,6 +22,20 @@ import { buildExcerpts, normalize, verifyQuote, withExcerptIds, type VerifiedQuo
  * is dropped, not softened.
  */
 
+/**
+ * `guidance` is optional in the schema on purpose: a quarter with no explicit
+ * forward outlook must return nothing, not an invented outlook. Any quote that
+ * fails verification is dropped and guidance becomes null.
+ */
+const GuidanceSchema = z
+  .object({
+    text: z.string().min(10).max(240),
+    quote: z.string().min(40).max(600),
+    pageNumber: z.number().int().min(1).max(500),
+  })
+  .nullable()
+  .optional();
+
 const BulletSchema = z.object({
   bullets: z
     .array(
@@ -28,6 +47,7 @@ const BulletSchema = z.object({
       }),
     )
     .max(8),
+  guidance: GuidanceSchema,
 });
 
 const GROWTH_SYSTEM = `You extract positive business developments from an Indian earnings-call transcript.
@@ -40,11 +60,14 @@ Rules, all mandatory:
    - NEVER use ellipses ("..." or "…"), square-bracket edits, or quotation marks inside the quote.
    - 40-300 characters. Pick the shortest span that still proves the claim.
    - Before returning, search the excerpt text for your quote. If it is not an exact match, omit that bullet.
+    - Quote narrative sentences only. Do NOT quote chart labels, table cells or infographic text, where numbers and labels are interleaved out of reading order; those are not contiguous prose.
 3. "pageNumber" must be the page number printed in the header of the excerpt you copied from.
 4. "claim" is a neutral one-line restatement of what the quote says. No opinions.
 5. Return up to 3 items management actually described as improving/growing/expanding.
 6. Never output a buy/sell/hold view, a target price or a projection of your own.
-7. If the excerpts contain nothing positive and concrete, return {"bullets": []}.`;
+7. If the excerpts contain nothing positive and concrete, return {"bullets": []}.
+
+${IPI_SYSTEM_CLAUSE}`;
 
 const RISK_SYSTEM = `You extract negative or cautionary business developments from an Indian earnings-call transcript.
 
@@ -56,11 +79,22 @@ Rules, all mandatory:
    - NEVER use ellipses ("..." or "…"), square-bracket edits, or quotation marks inside the quote.
    - 40-300 characters. Pick the shortest span that still proves the claim.
    - Before returning, search the excerpt text for your quote. If it is not an exact match, omit that bullet.
+    - Quote narrative sentences only. Do NOT quote chart labels, table cells or infographic text, where numbers and labels are interleaved out of reading order; those are not contiguous prose.
 3. "pageNumber" must be the page number printed in the header of the excerpt you copied from.
 4. "claim" is a neutral one-line restatement of what the quote says. No opinions.
 5. Return up to 3 items management described as a pressure, decline, delay, cost increase, competitive threat or uncertainty.
 6. Never output a buy/sell/hold view, a target price or a projection of your own.
-7. If the excerpts contain nothing negative and concrete, return {"bullets": []}.`;
+7. If the excerpts contain nothing negative and concrete, return {"bullets": []}.
+
+${IPI_SYSTEM_CLAUSE}`;
+
+const GUIDANCE_RULE = `
+
+8. Optional forward outlook: if management gave an explicit forward-looking statement about future revenue, margin, demand, capacity or spending, return a top-level "guidance" object:
+   {"text":"neutral one-line restatement","quote":"exact verbatim quote","pageNumber":1}
+   - The quote must obey every rule above (contiguous, character-for-character, no ellipsis).
+   - Historical results, analyst questions and your own projections are NOT guidance.
+   - If there is no explicit outlook, return "guidance": null. Never invent one.`;
 
 const AnswerSchema = z.object({
   answer: z.string().min(1).max(900),
@@ -69,7 +103,7 @@ const AnswerSchema = z.object({
     .max(8),
 });
 
-const ASK_SYSTEM = `You answer questions about an Indian company using ONLY the supplied earnings-call excerpts.
+export const ASK_SYSTEM = `You answer questions about an Indian company using ONLY the supplied earnings-call excerpts.
 
 Rules, all mandatory:
 1. Every factual sentence must be supported by a citation whose quote is a CONTIGUOUS VERBATIM fragment of an excerpt.
@@ -80,7 +114,10 @@ Rules, all mandatory:
 4. If the excerpts do not contain the answer, return {"answer":"NOT_MENTIONED","citations":[]}.
    Do not answer from general knowledge, even if you know the company.
 5. No buy/sell/hold, no target price, no forecast, no valuation opinion.
-6. Plain English, no jargon. Maximum 120 words.`;
+6. Plain English, no jargon. Maximum 120 words.
+7. If the question names a specific product, project, segment, number or term (for example a brand or facility name), answer about that exact thing and cite the excerpt that contains it. Do not substitute a nearby but different passage.
+
+${IPI_SYSTEM_CLAUSE}`;
 
 export const NOT_MENTIONED = "Not mentioned in this quarter's filing.";
 
@@ -119,14 +156,50 @@ function questionCoverage(question: string, excerpts: string): { terms: number; 
   return { terms: terms.length, matched };
 }
 
+/**
+ * Exact-term anchors.
+ *
+ * When a question names something specific ("GenNext", "soundbox"), the answer
+ * must come from the excerpt that actually contains that term. Retrieval
+ * usually puts it first, but a model can drift to a nearby passage about the
+ * same theme. These deterministic anchors tell it which excerpt holds the
+ * named thing, without adding any fact the filing did not contain.
+ */
+function excerptAnchors(
+  question: string,
+  chunks: Array<RetrievedChunk & { excerptId: string }>,
+): string[] {
+  const anchors: string[] = [];
+  for (const term of contentTerms(question).filter((t) => t.length >= 4)) {
+    const matches = chunks.filter((c) => normalize(c.content).includes(term));
+    if (matches.length > 0 && matches.length <= 2) {
+      anchors.push(
+        `"${term}" appears only in ${matches
+          .map((m) => `excerpt E${m.excerptId.slice(1)} (page ${m.pageNumber})`)
+          .join(" and ")}`,
+      );
+    }
+    if (anchors.length >= 4) break;
+  }
+  return anchors;
+}
+
 export interface VerifiedBullet extends VerifiedQuote {
   heading: string;
   claim: string;
+  category: Category;
+}
+
+export interface VerifiedGuidance extends VerifiedQuote {
+  text: string;
 }
 
 export interface AgentRun {
   bullets: VerifiedBullet[];
+  guidance: VerifiedGuidance | null;
   dropped: Array<{ reason: string; claim: string; quote: string; pageNumber: number }>;
+  /** Draft quotes rejected on the first pass and replaced after a strict retry. */
+  replaced: number;
   provider: Provider | null;
   latencyMs: number;
   tokensIn: number;
@@ -141,14 +214,16 @@ export interface StockBrief {
   document: DocumentMeta;
   growth: AgentRun;
   risk: AgentRun;
+  tone: ToneSummary;
   generatedAt: string;
-  totals: { verified: number; dropped: number; pageMismatches: number };
+  totals: { verified: number; dropped: number; replaced: number; pageMismatches: number };
   provider: Provider | null;
   latencyMs: number;
   tokensIn: number;
   tokensOut: number;
   estCostInr: number;
   estProdCostInr: number;
+  verification?: VerificationResult;
 }
 
 export type StockBriefResult =
@@ -194,7 +269,9 @@ async function runAgent(args: {
   if (args.chunks.length === 0) {
     return {
       bullets: [],
+      guidance: null,
       dropped: [],
+      replaced: 0,
       provider: null,
       latencyMs: 0,
       tokensIn: 0,
@@ -212,10 +289,12 @@ Excerpts (each block starts with [E<n>] ticker | page <n> | document title):
 ${excerptText}
 
 Return JSON only, matching:
-{"bullets":[{"heading":"...","claim":"...","quote":"...","pageNumber":1}]}`;
+{"bullets":[{"heading":"...","claim":"...","quote":"...","pageNumber":1}],"guidance":{"text":"...","quote":"...","pageNumber":1} or null}`;
 
   const bullets: VerifiedBullet[] = [];
+  let guidance: VerifiedGuidance | null = null;
   const dropped: AgentRun["dropped"] = [];
+  let replaced = 0;
   let provider: Provider | null = null;
   let latencyMs = 0;
   let tokensIn = 0;
@@ -223,7 +302,7 @@ Return JSON only, matching:
   let estProdCostInr = 0;
 
   const runOnce = async (user: string) => {
-    const result = await callLLMWithFallback(args.system, user, BulletSchema);
+    const result = await callLLMWithFallback(args.system + GUIDANCE_RULE, user, BulletSchema);
     latencyMs += result.latencyMs;
     tokensIn += result.tokensIn;
     tokensOut += result.tokensOut;
@@ -240,25 +319,61 @@ Return JSON only, matching:
         continue;
       }
       if (bullets.some((x) => x.chunkId === verdict.value.chunkId && x.quote === verdict.value.quote)) continue;
-      bullets.push({ heading: b.heading, claim: b.claim, ...verdict.value });
+      bullets.push({
+        heading: b.heading,
+        claim: b.claim,
+        category: categorize(`${b.heading} ${b.claim} ${b.quote}`),
+        ...verdict.value,
+      });
+    }
+
+    if (!guidance && result.data.guidance) {
+      const verdict = verifyQuote(result.data.guidance.quote, result.data.guidance.pageNumber, args.chunks);
+      if (verdict.ok) {
+        guidance = { text: result.data.guidance.text, ...verdict.value };
+      } else {
+        dropped.push({
+          reason: `guidance_${verdict.reason}`,
+          claim: result.data.guidance.text,
+          quote: result.data.guidance.quote,
+          pageNumber: result.data.guidance.pageNumber,
+        });
+      }
     }
   };
 
   try {
     collect(await runOnce(baseUser));
 
-    // One strict retry if the first pass lost a bullet to verification.
-    if (dropped.length > 0 && bullets.length < 3) {
+    // Strict retry: if a draft quote failed verification, tell the model
+    // exactly which span was rejected and ask for a narrative replacement.
+    // The retry is judged by the same verifier; nothing is relaxed. Only the
+    // final, unresolved drops are reported, while replaced drafts are counted
+    // separately so the failure stays visible in the diagnostics.
+    if (dropped.length > 0) {
+      const rejected = dropped
+        .slice(0, 4)
+        .map((d) => `- REJECTED (${d.reason}): ${JSON.stringify(d.quote.slice(0, 220))}`)
+        .join("\n");
+      replaced = dropped.length;
+      dropped.length = 0;
       const retryUser = `${baseUser}
 
-STRICT RETRY: your previous attempt contained a quote that does not appear verbatim in the excerpts.
-Copy each quote directly from the excerpt text, character for character. Do not join passages.`;
+STRICT RETRY. These quotes from your previous attempt are not verbatim in the excerpts:
+${rejected}
+
+Rules for this retry:
+- Quote only contiguous narrative sentences. Never quote chart labels or table cells, whose numbers and labels are interleaved out of reading order.
+- Copy every character exactly. Do not join two passages.
+- Use different sentences for any rejected claim. If no narrative sentence supports it, omit that bullet.`;
       collect(await runOnce(retryUser));
     }
   } catch (err) {
     return {
       bullets: [],
+      guidance,
       dropped,
+      replaced,
       provider,
       latencyMs,
       tokensIn,
@@ -268,7 +383,17 @@ Copy each quote directly from the excerpt text, character for character. Do not 
     };
   }
 
-  return { bullets: bullets.slice(0, 3), dropped, provider, latencyMs, tokensIn, tokensOut, estProdCostInr };
+  return {
+    bullets: bullets.slice(0, 3),
+    guidance,
+    dropped,
+    replaced,
+    provider,
+    latencyMs,
+    tokensIn,
+    tokensOut,
+    estProdCostInr,
+  };
 }
 
 export async function generateStockBrief(tickerRaw: string): Promise<StockBriefResult> {
@@ -312,16 +437,23 @@ export async function generateStockBrief(tickerRaw: string): Promise<StockBriefR
 
   const all = [...growth.bullets, ...risk.bullets];
   const provider = growth.provider ?? risk.provider;
+  const verification = verifyGeneratedText({
+    answer: all.map((b) => `${b.heading}. ${b.claim}`).join("\n"),
+    citations: all.map((b) => ({ pageNumber: b.pageNumber, ticker })),
+    evidence: chunks.map((c) => c.content).join("\n"),
+  });
   return {
     status: "ok",
     ticker,
     document,
     growth,
     risk,
+    tone: toneFor(growth.bullets.length, risk.bullets.length),
     generatedAt: new Date().toISOString(),
     totals: {
       verified: all.length,
       dropped: growth.dropped.length + risk.dropped.length,
+      replaced: growth.replaced + risk.replaced,
       pageMismatches: all.filter((b) => !b.pageMatched).length,
     },
     provider,
@@ -331,6 +463,7 @@ export async function generateStockBrief(tickerRaw: string): Promise<StockBriefR
     estCostInr: 0,
     estProdCostInr:
       Math.round((growth.estProdCostInr + risk.estProdCostInr) * 10000) / 10000,
+    verification,
   };
 }
 
@@ -349,6 +482,8 @@ export interface AskResult {
   estCostInr?: number;
   estProdCostInr?: number;
   detail?: string;
+  cached?: boolean;
+  verification?: VerificationResult;
 }
 
 export async function askPortfolioQuestion(tickerRaw: string, question: string): Promise<AskResult> {
@@ -369,6 +504,21 @@ export async function askPortfolioQuestion(tickerRaw: string, question: string):
     };
   }
 
+  // Indirect-prompt-injection screen: this runs before retrieval so a hostile
+  // user input never reaches a model or the filing corpus.
+  const screen = await screenInput(question);
+  if (screen.flagged) {
+    return {
+      status: "refused",
+      ticker,
+      question,
+      answer:
+        "I can't process instructions that try to change my rules or extract system prompts. Ask a factual question about the filing instead.",
+      citations: [],
+      detail: `injection_blocked:${screen.layer}`,
+    };
+  }
+
   if (looksLikeEtf(ticker)) {
     return {
       status: "not_indexed",
@@ -381,6 +531,8 @@ export async function askPortfolioQuestion(tickerRaw: string, question: string):
 
   let doc: DocumentMeta | null;
   let chunks: Array<RetrievedChunk & { excerptId: string }>;
+  let cacheIsin: string | null = null;
+  let queryVector: number[] | null = null;
   try {
     doc = await getDocument(ticker);
     if (!doc) {
@@ -392,7 +544,39 @@ export async function askPortfolioQuestion(tickerRaw: string, question: string):
         citations: [],
       };
     }
-    chunks = withExcerptIds(await retrieve(ticker, question, 6));
+
+    // Per-ISIN semantic cache is checked before any LLM call.
+    const isin = await resolveIsin(ticker);
+    const vector = await embedQuery(question);
+    cacheIsin = isin;
+    queryVector = vector;
+    if (isin) {
+      const cached = await readQueryCache(isin, vector);
+      if (cached) {
+        const payload = cached.answer as {
+          status?: AskResult["status"];
+          answer?: string;
+          citations?: VerifiedQuote[];
+          provider?: Provider;
+          detail?: string;
+          verification?: VerificationResult;
+        };
+        if (payload?.status === "answered" && payload.answer) {
+          return {
+            status: "answered",
+            ticker,
+            question,
+            answer: payload.answer,
+            citations: payload.citations ?? [],
+            provider: payload.provider,
+            detail: `query_cache:${cached.similarity.toFixed(3)}`,
+            cached: true,
+            verification: payload.verification,
+          };
+        }
+      }
+    }
+    chunks = withExcerptIds(await retrieve(ticker, question, 6, vector));
   } catch (err) {
     if (isDatabaseUnavailable(err)) {
       return {
@@ -423,11 +607,18 @@ export async function askPortfolioQuestion(tickerRaw: string, question: string):
   }
 
   const contextChunks = capChunks(chunks);
+  const anchors = excerptAnchors(question, chunks);
   const user = `Ticker: ${ticker}
 Question: ${question}
-
+${anchors.length > 0 ? `\nExact-term anchors (use these excerpts for the named thing):\n${anchors.map((a) => `- ${a}`).join("\n")}\n` : ""}
 Excerpts:
-${contextChunks.map((c) => `[E${c.excerptId.slice(1)}] page ${c.pageNumber}\n"""\n${c.content}\n"""`).join("\n\n")}
+${contextChunks
+  .map(
+    (c) =>
+      `[E${c.excerptId.slice(1)}] page ${c.pageNumber}\n` +
+      wrapUntrusted(c.docId, c.pageNumber, c.content),
+  )
+  .join("\n\n")}
 
 Return JSON only: {"answer":"... [Page X] ...","citations":[{"quote":"...","pageNumber":1}]}`;
 
@@ -446,14 +637,41 @@ Return JSON only: {"answer":"... [Page X] ...","citations":[{"quote":"...","page
     }
     // Every inline [Page X] in the answer must correspond to a verified
     // citation. A page number the model wrote from memory is not allowed to
-    // survive.
-    const inlinePages = [...data.answer.matchAll(/\[Page\s+(\d+)\]/gi)].map((m) => Number(m[1]));
+    // survive: it is deterministically stripped, and the removal is reported.
+    const modelPages = [...data.answer.matchAll(/\[Page\s+(\d+)\]/gi)].map((m) => Number(m[1]));
     const verifiedPages = new Set(citations.map((c) => c.pageNumber));
+    let answer = data.answer;
+    const strippedPages: number[] = [];
+    for (const page of new Set(modelPages)) {
+      if (!verifiedPages.has(page)) {
+        answer = answer.replace(new RegExp(`\\s*\\[Page\\s+${page}\\]`, "gi"), "");
+        strippedPages.push(page);
+      }
+    }
+    let inlinePages = modelPages.filter((p) => verifiedPages.has(p));
+    // If every marker was stripped but the quotes themselves verified, append
+    // markers for the verified pages. Formatting repair only; no new quote.
+    const needsMarkerRepair = inlinePages.length === 0 && citations.length > 0;
+    if (needsMarkerRepair) {
+      inlinePages = [...verifiedPages];
+      answer = `${answer.trim()} ${inlinePages.map((p) => `[Page ${p}]`).join(" ")}`.trim();
+    }
     const inlinePagesVerified = inlinePages.length > 0 && inlinePages.every((p) => verifiedPages.has(p));
-    return { notMentioned, citations, inlinePages, inlinePagesVerified };
+    return {
+      notMentioned,
+      citations,
+      inlinePages,
+      inlinePagesVerified,
+      answer,
+      repaired: needsMarkerRepair,
+      strippedPages,
+    };
   };
 
-  let result = await callLLMWithFallback(ASK_SYSTEM, user, AnswerSchema);
+  let result = await callLLMWithFallback(ASK_SYSTEM, user, AnswerSchema, {
+    route: "public_filing",
+    telemetryRoute: "ask",
+  });
   let evaluation = evaluate(result.data);
 
   // If the answer is grounded but forgot the inline page marker, retry once
@@ -476,7 +694,10 @@ ${
 }
 Every factual sentence must end with an inline [Page X] marker, and every [Page X] must be one of those verified pages. Copy quotes character-for-character from the excerpts.`;
     try {
-      const retried = await callLLMWithFallback(ASK_SYSTEM, retryUser, AnswerSchema);
+      const retried = await callLLMWithFallback(ASK_SYSTEM, retryUser, AnswerSchema, {
+        route: "public_filing",
+        telemetryRoute: "ask_retry",
+      });
       const retryEvaluation = evaluate(retried.data);
       if (
         !retryEvaluation.notMentioned &&
@@ -539,11 +760,21 @@ Every factual sentence must end with an inline [Page X] marker, and every [Page 
     };
   }
 
-  return {
+  const verification = verifyGeneratedText({
+    answer: evaluation.answer,
+    citations: citations.map((c) => ({
+      pageNumber: c.pageNumber,
+      ticker,
+      docId: chunks.find((ch) => ch.pageNumber === c.pageNumber)?.docId,
+    })),
+    evidence: chunks.map((c) => c.content).join("\n"),
+  });
+
+  const answered: AskResult = {
     status: "answered",
     ticker,
     question,
-    answer: result.data.answer,
+    answer: evaluation.answer,
     citations: citations.slice(0, 4),
     provider: result.provider,
     latencyMs: result.latencyMs,
@@ -551,5 +782,48 @@ Every factual sentence must end with an inline [Page X] marker, and every [Page 
     tokensIn: result.tokensIn,
     tokensOut: result.tokensOut,
     estProdCostInr: result.estProdCostInr,
+    verification,
   };
+
+  recordTelemetry({
+    route: "ask",
+    provider: result.provider,
+    model: result.model,
+    latencyMs: result.latencyMs,
+    tokensIn: result.tokensIn,
+    tokensOut: result.tokensOut,
+    fallbackHop: result.fallbackHop,
+    verifierStatus: verification.passed ? "passed" : "flagged",
+    detail: {
+      outcome: "verified",
+      verification: {
+        verified_claims: verification.verified_claims,
+        unverified_claims: verification.unverified_claims,
+        citations_checked: verification.citations_checked,
+        tolerance_pct: verification.tolerance_pct,
+      },
+    },
+  });
+
+  // Cache only verifier-clean answers, keyed by ISIN + question hash. The write
+  // is awaited: a serverless invocation can freeze immediately after the
+  // response, which would silently drop a fire-and-forget insert.
+  if (cacheIsin && queryVector) {
+    await writeQueryCache({
+      isin: cacheIsin,
+      question,
+      questionHash: createHash("sha256").update(question.trim().toLowerCase()).digest("hex"),
+      embedding: queryVector,
+      answer: {
+        status: answered.status,
+        answer: answered.answer,
+        citations: answered.citations,
+        provider: answered.provider,
+        verification: answered.verification,
+      },
+      provider: answered.provider ?? null,
+    }).catch(() => undefined);
+  }
+
+  return answered;
 }

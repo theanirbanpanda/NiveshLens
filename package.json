@@ -13,17 +13,24 @@
     "ingest": "tsx scripts/ingest.ts",
     "verify:phase1": "tsx scripts/test-phase1.ts",
     "report": "tsx scripts/report.ts",
-    "report:full": "npm run eval && tsx scripts/report.ts"
+    "report:full": "npm run eval && tsx scripts/report.ts",
+    "precompute": "tsx scripts/precompute-briefs.ts",
+    "test:autofetch": "tsx scripts/test-autofetch.ts",
+    "test:hardening": "tsx scripts/test-hardening.ts",
+    "db:migrate": "tsx scripts/apply-migration.ts",
+    "db:seed-instruments": "tsx scripts/seed-instruments.ts"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
     "@supabase/supabase-js": "^2.120.0",
+    "cheerio": "^1.2.0",
     "dotenv": "^18.0.10",
     "next": "latest",
     "openai": "^7.71.0",
     "pg": "^8.13.1",
     "react": "latest",
     "react-dom": "latest",
+    "unpdf": "^3.0.0",
     "xlsx": "^0.18.5",
     "zod": "^3.24.1"
   },

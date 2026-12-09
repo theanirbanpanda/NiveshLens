@@ -1,0 +1,77 @@
+name: daily-etl
+
+# Monday–Friday 08:30 and 19:30 IST (03:00 and 14:00 UTC). These are after the
+# exchange bhavcopy cut-off and after the evening filing window.
+on:
+  schedule:
+    - cron: "0 3 * * 1-5"
+    - cron: "0 14 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Trade date override (YYYY-MM-DD)"
+        required: false
+
+concurrency:
+  group: daily-etl
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  etl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DHAN_SCRIP_MASTER_URL: ${{ vars.DHAN_SCRIP_MASTER_URL || 'https://images.dhan.co/api-data/api-scrip-master-detailed.csv' }}
+      LLAMA_CLOUD_API_KEY: ${{ secrets.LLAMA_CLOUD_API_KEY }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+      BSE_ANNOUNCEMENT_API: ${{ vars.BSE_ANNOUNCEMENT_API }}
+      ETL_STRICT: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: etl/requirements.txt
+
+      - name: Install ETL dependencies
+        run: pip install -r etl/requirements.txt
+
+      - name: Verify required secrets
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::DATABASE_URL secret is required"
+            exit 1
+          fi
+          if [ -z "$R2_ACCOUNT_ID" ]; then
+            echo "::warning::R2 is not configured; filing PDFs stay in the runner cache and are not persisted"
+          fi
+
+      - name: Scrip master
+        working-directory: etl
+        run: python sync_scrip_master.py
+
+      - name: Bhavcopy, delivery and indices
+        working-directory: etl
+        run: python sync_bhavcopy.py ${{ github.event.inputs.date && format('--date {0}', github.event.inputs.date) || '' }}
+
+      - name: XBRL fundamentals
+        working-directory: etl
+        run: python sync_xbrl.py --limit 120
+
+      - name: Regulation 30/32 filings
+        working-directory: etl
+        run: python sync_filings.py --days 3
+
+      - name: Summarise
+        if: always()
+        run: echo "ETL finished at $(date -u +%FT%TZ)"

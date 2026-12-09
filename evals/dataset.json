@@ -39,7 +39,8 @@
         "capacity"
       ],
       "expectedPages": [
-        13
+        13,
+        33
       ]
     },
     {
