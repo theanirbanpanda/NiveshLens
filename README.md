@@ -57,7 +57,7 @@ Required environment variables: `DATABASE_URL`, `LLAMA_CLOUD_API_KEY`, `GEMINI_A
 | `npx tsx scripts/ingest-watchlist.ts --symbols=A,B` | Run the on-demand discovery pipeline for a watchlist and print real coverage; unavailable symbols are reported, never fabricated. |
 
 
-The `daily-etl` GitHub Actions workflow (manual dispatch until the app is deployed) runs the Python filing/price sync, then `ingest-from-filings` → `backfill-contextual` → risk graph → Reg-32 → promises → brief precompute on Node 22 (PDF.js in `unpdf` needs the `Iterator` global, absent on Node 20).
+The `daily-etl` GitHub Actions workflow runs on weekdays at 08:30 and 19:30 IST (plus manual dispatch): Python filing/price sync, then `ingest-from-filings` → `backfill-contextual` → risk graph → Reg-32 → promises → brief precompute on Node 22 (PDF.js in `unpdf` needs the `Iterator` global, absent on Node 20).
 
 Filing PDFs are archived to **Supabase Storage** (`SUPABASE_URL` + `SUPABASE_SERVICE_KEY`, private `filings` bucket, created on first use). That needs no payment card and no extra account. The free plan includes 1 GB, so the ETL enforces two caps and skips storage instead of silently exceeding the quota: `ARCHIVE_FILE_MAX_MB` (default 10, per PDF) and `ARCHIVE_MAX_MB` (default 700, total). A skipped PDF still keeps its parsed text, page map and official BSE URL. Set `ARCHIVE_PDFS=0` to disable PDF archiving entirely. Cloudflare R2 (10 GB free, card required) is still supported as a fallback when `R2_*` is present.
 

@@ -1,20 +1,22 @@
 name: daily-etl
 
-# Manual only for now. The crons existed to keep a *deployed* app's prices and
-# filings fresh (08:30 and 19:30 IST, after the bhavcopy cut-off and the evening
-# filing window). Nothing is deployed, and the DATABASE_URL repository secret has
-# never been provisioned, so every scheduled run fails instantly at the secrets
-# gate and emails a failure. Re-add the crons once the app is deployed and the
-# secret exists:
+# Weekdays 08:30 and 19:30 IST (03:00 and 14:00 UTC).
 #
-#   schedule:
-#     - cron: "0 3 * * 1-5"
-#     - cron: "0 14 * * 1-5"
+# The evening run lands today's bhavcopy after NSE publishes it and refreshes
+# filings. The morning run catches overnight filings, re-runs the extractions
+# and repairs anything the evening run missed; NSE has not published today's
+# bhavcopy that early, so that step logs the holiday guard and no-ops. Both are
+# safe to overlap: every step is idempotent and `concurrency` serialises them.
+#
+# Manual dispatch is kept for one-off reruns and an optional trade-date override.
 on:
+  schedule:
+    - cron: "0 3 * * 1-5"
+    - cron: "0 14 * * 1-5"
   workflow_dispatch:
     inputs:
       date:
-        description: "Trade date override (YYYY-MM-DD)"
+        description: "Trade date override (YYYY-MM-DD); leave empty for today IST"
         required: false
 
 concurrency:
