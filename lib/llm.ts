@@ -14,6 +14,7 @@ export {
   toGeminiSchema,
   tokenCostInr,
   routeLLM,
+  generateStructured,
   degradedResult,
   recordTelemetry,
   breakerSnapshot,

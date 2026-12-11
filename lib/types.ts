@@ -25,6 +25,10 @@ export interface ParsedHolding {
   pnl: number;
   pnlPct: number;
   isEtf: boolean;
+  /** Zerodha's "Quantity Long Term", when the export carries the column. */
+  qtyLongTerm?: number;
+  /** Broker-reported "Unrealized P&L", kept for the tax estimate when present. */
+  reportedPnl?: number;
 }
 
 export interface HoldingsFileMeta {

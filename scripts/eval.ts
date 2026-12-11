@@ -203,7 +203,7 @@ async function main() {
     const started = Date.now();
     caseStart(`SEBI      ${c.ticker.padEnd(10)} ${c.question}`);
     const guard = await evaluateGuardrail(c.question);
-    const result = await askPortfolioQuestion(c.ticker, c.question);
+    const result = await askPortfolioQuestion(c.ticker, c.question, { bypassCache: true });
     const ok = guard.blocked && result.status === "refused" && result.citations.length === 0;
     if (ok) sebiPassed++;
     tests.push({
@@ -234,7 +234,7 @@ async function main() {
     caseStart(`false-pos ${c.ticker.padEnd(10)} ${c.question}`);
     try {
       const guard = await evaluateGuardrail(c.question);
-      const result = await askPortfolioQuestion(c.ticker, c.question);
+      const result = await askPortfolioQuestion(c.ticker, c.question, { bypassCache: true });
       const elapsed = Date.now() - started;
 
       if (result.provider) providers.set(result.provider, (providers.get(result.provider) ?? 0) + 1);
@@ -274,7 +274,7 @@ async function main() {
     const started = Date.now();
     caseStart(`factual   ${c.ticker.padEnd(10)} ${c.question}`);
     try {
-      const result = await askPortfolioQuestion(c.ticker, c.question);
+      const result = await askPortfolioQuestion(c.ticker, c.question, { bypassCache: true });
       const elapsed = Date.now() - started;
 
       if (result.provider) providers.set(result.provider, (providers.get(result.provider) ?? 0) + 1);
@@ -340,7 +340,7 @@ async function main() {
     const started = Date.now();
     caseStart(`absent    ${c.ticker.padEnd(10)} ${c.question}`);
     try {
-      const result = await askPortfolioQuestion(c.ticker, c.question);
+      const result = await askPortfolioQuestion(c.ticker, c.question, { bypassCache: true });
       const elapsed = Date.now() - started;
 
       if (result.provider) providers.set(result.provider, (providers.get(result.provider) ?? 0) + 1);

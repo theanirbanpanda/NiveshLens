@@ -11,13 +11,13 @@ import { toPgVector } from "../lib/embeddings";
  *
  *   npx tsx scripts/test-phase1.ts
  *
- * 1. Parses ./holdings-MMV507 (1).xlsx and asserts 16 holdings, zero NaNs.
+ * 1. Parses $LOCAL_HOLDINGS_FILE (or the synthetic sample) and asserts zero NaNs.
  * 2. Prints the deterministic risk summary.
  * 3. Live-verifies the embedding dimension.
  * 4. Runs a real match_filing_chunks query and checks page numbers are clean.
  */
 
-const FILE = "./holdings-MMV507 (1).xlsx";
+const FILE = process.env.LOCAL_HOLDINGS_FILE || "./public/sample-zerodha.xlsx";
 
 function fail(message: string): never {
   throw new Error(message);
@@ -25,14 +25,14 @@ function fail(message: string): never {
 
 async function main() {
   loadEnv();
-  if (!fs.existsSync(FILE)) fail(`Missing ${FILE}. Copy the Zerodha export into the project root.`);
+  if (!fs.existsSync(FILE)) fail(`Missing ${FILE}. Set LOCAL_HOLDINGS_FILE to a Zerodha export, or keep the synthetic sample at ./public/sample-zerodha.xlsx.`);
 
   const portfolio = parseZerodhaFile(fs.readFileSync(FILE));
   const { holdings, meta } = portfolio;
   console.log(`file: ${FILE}`);
   console.log(`sheet: ${meta.sheetName} · holdings: ${holdings.length} · warnings: ${meta.warnings.length}`);
 
-  if (holdings.length !== 16) fail(`Expected 16 holdings, parsed ${holdings.length}`);
+  if (holdings.length === 0) fail("No holdings parsed; the sheet layout may have changed.");
   for (const [i, h] of holdings.entries()) {
     for (const [field, value] of Object.entries(h)) {
       if (typeof value === "number" && !Number.isFinite(value)) {
@@ -41,7 +41,7 @@ async function main() {
     }
     if (h.investedValue < 0 || h.currentValue < 0) fail(`Negative value on ${h.symbol}`);
   }
-  console.log("numeric check: all 16 holdings finite, zero NaNs");
+  console.log(`numeric check: all ${holdings.length} holdings finite, zero NaNs`);
 
   const risk = reconcile(computeRisk(holdings), meta.brokerSummary);
   const r = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;

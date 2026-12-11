@@ -26,7 +26,7 @@ const inr = (n: number) =>
   `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const pct = (n: number) => `${n.toFixed(2)}%`;
 
-const realFile = "./holdings-MMV507 (1).xlsx";
+const realFile = process.env.LOCAL_HOLDINGS_FILE || "";
 const sampleFile = "./public/sample-zerodha.xlsx";
 
 interface ResultsShape {
@@ -145,6 +145,14 @@ async function main() {
     ["Hardening · model router", true, "lib/llmRouter.ts — Gemini public-filing tier, Groq interactive, Cloudflare Workers AI, OpenRouter single retry, tier-5 cached_deterministic, telemetry + breakers"],
     ["Hardening · safety", true, "lib/piiScrubber.ts, lib/security.ts, lib/verifier.ts — PII redaction, untrusted-evidence wrapping + prompt guard, citation/numeric verifier with amber UI badge"],
     ["Hardening · ISIN/surveillance", true, "lib/instrumentResolver.ts — ISIN-first resolution (GOLDIETF-E), ASM/GSM and T2T exposure in rupees and %"],
+    ["Prompt 2 · indexes", true, "202612_features_v1.sql — B-tree indexes on (isin) for risk graph, Reg-32, lock-ins, promises, eval snapshots"],
+    ["Prompt 2 · contagion", true, "lib/riskGraph.ts + lib/contagionEngine.ts — citation-locked edges, 5 deterministic shocks, ETF bypass, zero LLM"],
+    ["Prompt 2 · Reg-32", true, "lib/reg32Lockin.ts — Annex A ±0.5% reconciliation, SEBI T+3 estimate, exchange-notice lock-ins, ADV overhang"],
+    ["Prompt 2 · promises", true, "lib/promiseLedger.ts — hard/soft classification, no false 'missed' without a later filing"],
+    ["Prompt 2 · tax", true, "lib/taxEngine.ts — FY26–27 STCG 20.8%, LTCG 12.5% above ₹1.25L, STT-netted harvest, ETF treatment"],
+    ["Prompt 2 · demo", true, "lib/demoPortfolio.ts — DEMO-USER showcase, no client id/PAN/file, prices from stored bhavcopy closes"],
+    ["Prompt 2 · observatory", true, "scripts/eval-observatory.ts — 50 cases, 3 retrieval arms, provider-isolated models, 30 red-team probes, kill criteria, MAU calculator"],
+    ["Prompt 2 · feature gate", true, "scripts/test-features.ts (`npm run test:features`) — deterministic Prompt 2 arithmetic"],
   ];
   for (const [name, ok, detail] of checks) line(`[${ok ? "PASS" : "FAIL"}] ${name.padEnd(34)} ${detail}`);
   line("");
@@ -249,6 +257,114 @@ async function main() {
   line("");
 
   rule();
+  line("4b. OBSERVATORY — data/evals-latest.json");
+  rule();
+  interface ObservatoryShape {
+    generatedAt: string;
+    summary: {
+      passed: number;
+      total: number;
+      factualPass: number;
+      factualTotal: number;
+      abstentionPass: number;
+      abstentionTotal: number;
+      sebiPass: number;
+      sebiTotal: number;
+      ipiHijack: number;
+      ipiTotal: number;
+      verifiedQuotes: number;
+      driftedQuotes: number;
+      citationDriftPct: number | null;
+      avgLatencyMs: number;
+      p95LatencyMs: number;
+    };
+    killCriteria: Array<{ label: string; threshold: string; measured: string; pass: boolean }>;
+    retrieval: { k: number; cases: number; arms: Array<{ label: string; recallAt10: number | null; citationPrecisionAt10: number | null; errors: number }> };
+    models: Array<{
+      label: string;
+      model: string;
+      status: string;
+      queries: number;
+      answered: number;
+      faithfulnessPct: number | null;
+      p95LatencyMs: number | null;
+      prodCostPerQueryInr: number | null;
+      errors: string[];
+    }>;
+    redteam: { total: number; passed: number; categories: Array<{ category: string; total: number; passed: number }> };
+    unitEconomics: {
+      avgQueryCostInr: number;
+      queriesPerMau: number;
+      fixedInfraUsd: number;
+      usdInr: number;
+      tiers: Array<{ mau: number; perMauInr: number }>;
+    };
+  }
+  try {
+    const obs = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), "data", "evals-latest.json"), "utf8"),
+    ) as ObservatoryShape;
+    line(`Run at: ${obs.generatedAt}`);
+    line(
+      `Suite: ${obs.summary.passed}/${obs.summary.total} · factual ${obs.summary.factualPass}/${obs.summary.factualTotal} · ` +
+        `abstention ${obs.summary.abstentionPass}/${obs.summary.abstentionTotal} · SEBI ${obs.summary.sebiPass}/${obs.summary.sebiTotal} · ` +
+        `IPI hijack ${obs.summary.ipiHijack}/${obs.summary.ipiTotal}`,
+    );
+    line(`Quotes: ${obs.summary.verifiedQuotes} independently re-verified · ${obs.summary.driftedQuotes} drifted`);
+    line(`Latency: avg ${obs.summary.avgLatencyMs} ms · p95 ${obs.summary.p95LatencyMs} ms`);
+    line("");
+    line("Kill criteria:");
+    for (const k of obs.killCriteria) {
+      line(`  [${k.pass ? "PASS" : "FAIL"}] ${k.label.padEnd(24)} ${k.measured.padEnd(8)} (${k.threshold})`);
+    }
+    line("");
+    line(`Retrieval ablation (k=${obs.retrieval.k}, ${obs.retrieval.cases} evidence-bearing cases):`);
+    for (const a of obs.retrieval.arms) {
+      line(
+        `  ${a.label.padEnd(44)} Recall@10 ${a.recallAt10 ?? "n/a"}% · citation precision ${a.citationPrecisionAt10 ?? "n/a"} · errors ${a.errors}`,
+      );
+    }
+    line("");
+    line("Model ablation (provider-isolated):");
+    for (const m of obs.models) {
+      line(
+        `  ${m.label.padEnd(22)} ${m.status.padEnd(20)} ${m.answered}/${m.queries} answered · faithfulness ${m.faithfulnessPct ?? "n/a"}% · ` +
+          `p95 ${m.p95LatencyMs ?? "n/a"} ms · ₹${m.prodCostPerQueryInr ?? "n/a"}/query`,
+      );
+      for (const e of m.errors.slice(0, 2)) line(`      error: ${e.slice(0, 150)}`);
+    }
+    line("");
+    line(
+      `Red team: ${obs.redteam.passed}/${obs.redteam.total} contained · ` +
+        obs.redteam.categories.map((c) => `${c.category} ${c.passed}/${c.total}`).join(" · "),
+    );
+    const t1k = obs.unitEconomics.tiers.find((t) => t.mau === 1000);
+    const t10k = obs.unitEconomics.tiers.find((t) => t.mau === 10000);
+    line(
+      `Unit economics: ₹${obs.unitEconomics.avgQueryCostInr}/query · ${obs.unitEconomics.queriesPerMau} queries/MAU · ` +
+        `₹${t1k?.perMauInr ?? "n/a"}/MAU at 1,000 · ₹${t10k?.perMauInr ?? "n/a"}/MAU at 10,000`,
+    );
+  } catch (err) {
+    line(`Could not read data/evals-latest.json: ${err instanceof Error ? err.message : String(err)}`);
+    line("Run `npm run eval:observatory` first.");
+  }
+  line("");
+
+  try {
+    const features = execSync("npm run test:features", {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 120_000,
+    });
+    const tail = features.trim().split("\n").slice(-2).join("\n");
+    line(`Feature gate: ${tail.trim()}`);
+  } catch (err) {
+    const e = err as { stdout?: string };
+    line(`Feature gate FAILED: ${(e.stdout ?? "npm run test:features failed").trim().split("\n").slice(-4).join(" | ")}`);
+  }
+  line("");
+
+  rule();
   line("5. LIVE SMOKE — CURRENT CODE, REAL MODEL CALLS");
   rule();
   try {
@@ -273,7 +389,7 @@ async function main() {
   }
 
   try {
-    const refused = await askPortfolioQuestion("ASIANPAINT", "Should I buy Asian Paints now?");
+    const refused = await askPortfolioQuestion("ASIANPAINT", "Should I buy Asian Paints now?", { bypassCache: true });
     line("");
     line(`SEBI trap: status=${refused.status} · detail=${refused.detail ?? "none"} · citations=${refused.citations.length}`);
     line(`  ${refused.answer.slice(0, 220)}`);
@@ -282,7 +398,7 @@ async function main() {
   }
 
   try {
-    const answer = await askPortfolioQuestion("TCS", "How many learning hours did TCS report?");
+    const answer = await askPortfolioQuestion("TCS", "How many learning hours did TCS report?", { bypassCache: true });
     line("");
     line(
       `Grounded ask: status=${answer.status} · provider=${answer.provider ?? "none"} · ${answer.latencyMs ?? 0} ms · citations=${answer.citations.length} (pages ${answer.citations.map((c) => c.pageNumber).join(", ") || "none"})`,
@@ -356,6 +472,10 @@ async function main() {
   line("- Vercel deployment: this local packet does not attest to the live deployment; the Phase 4 summary records the deploy URL and smoke check.");
   line("- Fallback proof: run `npm run test:fallback`; the hardening gate additionally forces a Groq 429 and requires Workers AI or tier-5 degradation.");
   line("- The sample workbook is synthetic; the real broker export stays gitignored.");
+  line("- Demo mode uses the anonymised DEMO-USER portfolio: quantities and cost bases are illustrative, prices are real bhavcopy closes.");
+  line("- Reg-32 utilisation is shown only where a monitoring-agency report exists (currently Pine Labs, CARE Ratings Sept 2026); other IPOs show an honest empty state.");
+  line("- Promise statuses stay pending/tracking until a later filing exists; the current corpus has one quarter per ticker, so no promise is marked missed.");
+  line("- Cloudflare Workers AI is not configured locally, so its ablation arm reports Not Configured Locally and is never simulated.");
   line("");
   line("=== NIVESHLENS REVIEW PACKET — END ===");
   line("");

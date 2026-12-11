@@ -19,6 +19,7 @@ import sys
 
 from common import (
     connect,
+    env,
     fetch,
     info,
     load_env,
@@ -287,9 +288,38 @@ def main() -> int:
         else:
             warn("NSE index closes unavailable for this date")
 
+        # ── Retention ────────────────────────────────────────────────────────
+        # The app only ever reads the latest close and the last 20 sessions of
+        # volume (lib/demoPortfolio.ts, app/api/ipo-accountability/route.ts,
+        # scripts/seed-lockins.ts). Keeping every row forever grows this table
+        # by ~2.7 MB/day, which fills the free 500 MB database in ~7 months.
+        # 90 days is 4.5x the longest lookback actually used. Set
+        # PRICE_RETENTION_DAYS=0 to keep history forever.
+        retention_days = to_int(env("PRICE_RETENTION_DAYS", "90")) or 0
+        pruned = 0
+        if retention_days > 0:
+            cur.execute(
+                """
+                delete from eod_prices
+                 where trade_date < (
+                   select max(trade_date) from eod_prices
+                 ) - %s::int
+                """,
+                (retention_days,),
+            )
+            pruned = cur.rowcount
+
         conn.commit()
 
-    info(f"eod_prices: {len(prices)} upserted from {source} for {trade_date}")
+    retention_note = (
+        f" · pruned {pruned} rows older than {retention_days}d"
+        if retention_days > 0
+        else " · retention off"
+    )
+    info(
+        f"eod_prices: {len(prices)} upserted from {source} for {trade_date}"
+        f"{retention_note}"
+    )
     return 0
 
 

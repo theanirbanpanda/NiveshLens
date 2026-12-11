@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import io
+import json
 import os
 import sys
 import time
@@ -31,8 +32,7 @@ from common import (
     info,
     load_env,
     parse_ist_timestamp,
-    r2_client,
-    r2_upload,
+    filings_archive,
     session,
     sha256,
     warn,
@@ -59,16 +59,25 @@ RELEVANT = (
 
 
 def bse_session():
-    s = session()
+    # api.bseindia.com sits behind Akamai bot manager, which rejects the TLS
+    # fingerprint of plain `requests` (403 "Access Denied") while answering a
+    # Chrome-impersonating client normally. Fall back to `requests` so the rest
+    # of the ETL still runs if curl_cffi is unavailable.
+    try:
+        from curl_cffi import requests as curl_requests  # type: ignore
+
+        s = curl_requests.Session(impersonate="chrome")
+    except Exception:  # noqa: BLE001
+        s = session()
     s.headers.update(
         {
             "Origin": "https://www.bseindia.com",
-            "Referer": "https://www.bseindia.com/corporates/ann.html",
+            "Referer": "https://www.bseindia.com/",
             "Accept": "application/json, text/plain, */*",
         }
     )
     try:
-        s.get("https://www.bseindia.com/corporates/ann.html", timeout=25)
+        s.get("https://www.bseindia.com/", timeout=25)
     except Exception as exc:  # noqa: BLE001
         warn(f"BSE session warm-up failed: {exc}")
     return s
@@ -78,8 +87,12 @@ def non_ws(text: str) -> int:
     return len("".join(text.split()))
 
 
-def extract_with_pypdf(pdf: bytes) -> tuple[str, int, int]:
-    """Return (text, pages, accepted_pages). Raises if pypdf is unavailable."""
+def extract_with_pypdf(pdf: bytes) -> tuple[str, list[str], int, int]:
+    """Return (joined_text, page_texts, page_count, accepted_pages).
+
+    Page text is kept separately so a downstream indexer can attach a truthful
+    page number to every chunk instead of guessing.
+    """
     from pypdf import PdfReader  # type: ignore
 
     reader = PdfReader(io.BytesIO(pdf))
@@ -90,10 +103,17 @@ def extract_with_pypdf(pdf: bytes) -> tuple[str, int, int]:
         pages.append(text)
         if non_ws(text) >= 150:
             accepted += 1
-    return "\n\n".join(pages), len(reader.pages), accepted
+    return "\n\n".join(pages), pages, len(reader.pages), accepted
 
 
-def extract_with_llamaparse(pdf: bytes, filename: str) -> str | None:
+def extract_with_llamaparse(
+    pdf: bytes, filename: str
+) -> tuple[str, list[str], int] | None:
+    """Parse a scanned PDF with LlamaParse v2.
+
+    v1 was retired (410 Gone). v2 returns per-page markdown, which keeps the
+    page numbers truthful instead of collapsing the whole document to page 1.
+    """
     key = env("LLAMA_CLOUD_API_KEY")
     if not key:
         warn("LlamaParse skipped: LLAMA_CLOUD_API_KEY absent")
@@ -102,13 +122,14 @@ def extract_with_llamaparse(pdf: bytes, filename: str) -> str | None:
     import requests
 
     headers = {"Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
+    tier = env("LLAMA_PARSE_TIER", "cost_effective")
     try:
         res = requests.post(
-            "https://api.cloud.llamaindex.ai/api/parsing/upload",
+            "https://api.cloud.llamaindex.ai/api/v2/parse/upload",
             headers=headers,
             files={"file": (filename, pdf, "application/pdf")},
-            data={"result_type": "markdown", "language": "en"},
-            timeout=90,
+            data={"configuration": json.dumps({"tier": tier, "version": "latest"})},
+            timeout=180,
         )
         res.raise_for_status()
         job_id = res.json().get("id")
@@ -116,33 +137,38 @@ def extract_with_llamaparse(pdf: bytes, filename: str) -> str | None:
             warn("LlamaParse returned no job id")
             return None
 
-        for _ in range(30):
-            time.sleep(4)
+        for _ in range(60):
+            time.sleep(3)
             status = requests.get(
-                f"https://api.cloud.llamaindex.ai/api/parsing/job/{job_id}",
+                f"https://api.cloud.llamaindex.ai/api/v2/parse/{job_id}",
                 headers=headers,
                 timeout=30,
             )
             status.raise_for_status()
-            state = status.json().get("status")
-            if state == "SUCCESS":
+            job = status.json().get("job") or {}
+            state = job.get("status")
+            if state in ("FAILED", "CANCELLED"):
+                warn(f"LlamaParse job {job_id} ended {state}: {job.get('error_message')}")
+                return None
+            if state == "COMPLETED":
                 result = requests.get(
-                    f"https://api.cloud.llamaindex.ai/api/parsing/job/{job_id}/result/markdown",
+                    f"https://api.cloud.llamaindex.ai/api/v2/parse/{job_id}?expand=markdown",
                     headers=headers,
                     timeout=60,
                 )
                 result.raise_for_status()
-                body = result.json()
-                return body.get("markdown") or body.get("text")
-            if state in ("ERROR", "CANCELLED"):
-                warn(f"LlamaParse job {job_id} ended {state}")
-                return None
+                pages = (result.json().get("markdown") or {}).get("pages") or []
+                texts = [str(page.get("markdown") or "") for page in pages]
+                full = "\n\n".join(texts).strip()
+                if non_ws(full) <= 200:
+                    warn(f"LlamaParse returned too little text for {filename}")
+                    return None
+                return full, texts, len(texts)
         warn(f"LlamaParse job {job_id} timed out")
         return None
     except Exception as exc:  # noqa: BLE001
         warn(f"LlamaParse failed for {filename}: {exc}")
         return None
-
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -155,16 +181,39 @@ def main() -> int:
     start = today - dt.timedelta(days=max(args.days, 1))
     sess = bse_session()
 
+    # 18,000 scrips cannot be polled daily. Refresh the companies the app
+    # actually answers about first (watchlist/indexed corpus), then spend any
+    # remaining slots on a stable slice of the rest for discovery.
     scrips: list[str] = []
+    # The BSE announcement API does not return an ISIN, so resolve it from the
+    # scrip master instead of silently dropping every row.
+    scrip_isin: dict[str, str] = {}
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("select bse_scrip_code from instruments where bse_scrip_code is not null")
-        scrips = [str(row[0]) for row in cur.fetchall() if row[0]]
+        cur.execute(
+            """
+            select i.bse_scrip_code, i.isin
+              from instruments i
+             where i.bse_scrip_code is not null
+             order by
+               (exists (select 1 from indexed_stocks s
+                         where upper(s.ticker) = upper(i.nse_symbol))) desc,
+               (exists (select 1 from filing_chunks fc
+                         where fc.isin = i.isin)) desc,
+               i.bse_scrip_code
+             limit %s
+            """,
+            (max(args.limit, 1),),
+        )
+        for code, isin in cur.fetchall():
+            if code and isin:
+                scrip_isin[str(code)] = str(isin).upper()
+        scrips = list(scrip_isin)
     if not scrips:
         warn("no BSE scrip codes in instruments; run sync_scrip_master.py first")
         return 0
 
     api = env("BSE_ANNOUNCEMENT_API", BSE_API)
-    r2 = r2_client()
+    archive_label, archive_put = filings_archive()
     filings: list[dict] = []
 
     for scrip in scrips[: args.limit]:
@@ -194,7 +243,10 @@ def main() -> int:
             ).strip()
             if not attachment.lower().endswith(".pdf"):
                 continue
-            isin = str(row.get("ISIN") or "").upper()
+            isin = str(
+                row.get("ISIN")
+                or scrip_isin.get(str(row.get("SCRIP_CD") or scrip), "")
+            ).upper()
             if len(isin) != 12:
                 continue
             filings.append(
@@ -218,8 +270,8 @@ def main() -> int:
     upsert = """
       insert into filings
         (news_id, isin, bse_scrip_code, category, subject, filing_at, pdf_url,
-         r2_key, sha256, page_count, char_count, parse_tier, parsed_text, updated_at)
-      values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
+         r2_key, sha256, page_count, char_count, parse_tier, parsed_text, pages, updated_at)
+      values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb, now())
       on conflict (news_id) do update set
         category = excluded.category,
         subject = excluded.subject,
@@ -231,6 +283,7 @@ def main() -> int:
         char_count = excluded.char_count,
         parse_tier = excluded.parse_tier,
         parsed_text = coalesce(excluded.parsed_text, filings.parsed_text),
+        pages = coalesce(excluded.pages, filings.pages),
         updated_at = now()
     """
 
@@ -238,7 +291,7 @@ def main() -> int:
     with connect() as conn, conn.cursor() as cur:
         for item in filings:
             filename = item["attachment"]
-            key = f"filings/{item['isin']}/{filename}"
+            key = f"{item['isin']}/{filename}"
             local = cache_path(filename)
             pdf: bytes | None = None
             if local.exists():
@@ -256,29 +309,37 @@ def main() -> int:
 
             digest = sha256(pdf)
             r2_key = None
-            if r2_upload(r2, key, pdf, "application/pdf"):
-                r2_key = key
+            if archive_put is not None:
+                try:
+                    if archive_put(key, pdf, "application/pdf"):
+                        r2_key = key
+                except Exception as exc:  # noqa: BLE001
+                    # The text is the valuable part; a storage hiccup must not
+                    # drop the filing. Reported, never hidden.
+                    warn(f"archive upload failed for {filename}: {exc}")
 
             text = None
             pages = 0
+            page_texts: list[str] | None = None
             tier = "unparsed"
             try:
-                text, pages, accepted = extract_with_pypdf(pdf)
+                text, page_texts, pages, accepted = extract_with_pypdf(pdf)
                 if pages > 0 and accepted >= max(1, int(pages * 0.6)):
                     tier = "pypdf"
                 else:
+                    page_texts = None
                     warn(f"tier 1 insufficient for {filename} ({accepted}/{pages} pages)")
                     ocr = extract_with_llamaparse(pdf, filename)
-                    if ocr and non_ws(ocr) > 200:
-                        text = ocr
+                    if ocr:
+                        text, page_texts, pages = ocr
                         tier = "llamaparse"
                     else:
                         tier = "unparsed"
             except Exception as exc:  # noqa: BLE001
                 warn(f"PDF parse failed for {filename}: {exc}")
                 ocr = extract_with_llamaparse(pdf, filename)
-                if ocr and non_ws(ocr) > 200:
-                    text = ocr
+                if ocr:
+                    text, page_texts, pages = ocr
                     tier = "llamaparse"
 
             chars = non_ws(text or "")
@@ -298,13 +359,14 @@ def main() -> int:
                     chars,
                     tier,
                     text[:2_000_000] if text else None,
+                    json.dumps(page_texts) if page_texts else None,
                 ),
             )
             written += 1
             info(f"{filename}: {tier} · {pages}p · {chars} chars")
         conn.commit()
 
-    info(f"filings: {written} upserted")
+    info(f"filings: {written} upserted · archive={archive_label or 'local-cache'}")
     return 0
 
 

@@ -6,9 +6,9 @@ import { pool, query } from "../lib/db";
 import { toPgVector } from "../lib/embeddings";
 import { resolveInstrument, stripBrokerSuffix } from "../lib/instrumentResolver";
 import { scrubPII } from "../lib/piiScrubber";
-import { detectInjection, wrapUntrusted } from "../lib/security";
+import { detectInjection, parseGuardScore, wrapUntrusted } from "../lib/security";
 import { verifyGeneratedText } from "../lib/verifier";
-import { routeLLM } from "../lib/llmRouter";
+import { routeLLM, sanitizeErrorText } from "../lib/llmRouter";
 
 /**
  * Hardening gate. Every case exercises real code against the real database or
@@ -127,10 +127,10 @@ print(json.dumps([{"isin": r[0], "series": r[2]} for r in rows]))
   // ── 4. PII scrubber ──────────────────────────────────────────────────────
   await test("PII scrubber · client ID, PAN, email, rupee", () => {
     const raw =
-      "Client MMV507, PAN ABCDE1234F, email rahul@example.com, holds ₹6,21,256.10 and 9,50,000 in TCS.";
+      "Client ZZ9999, PAN ABCDE1234F, email rahul@example.com, holds ₹6,21,256.10 and 9,50,000 in TCS.";
     const out = scrubPII(raw);
     assert(out.redacted, "scrubber reported nothing redacted");
-    for (const secret of ["MMV507", "ABCDE1234F", "rahul@example.com", "6,21,256.10", "9,50,000"]) {
+    for (const secret of ["ZZ9999", "ABCDE1234F", "rahul@example.com", "6,21,256.10", "9,50,000"]) {
       assert(!out.text.includes(secret), `secret survived: ${secret}`);
     }
     return Object.entries(out.counts).map(([k, v]) => `${k}:${v}`).join(" ");
@@ -148,6 +148,47 @@ print(json.dumps([{"isin": r[0], "series": r[2]} for r in rows]))
     );
     assert(wrapped.startsWith("<untrusted_filing_evidence doc_id="), "missing structural wrapper");
     return `${verdict.layer} matched "${verdict.matches[0]?.slice(0, 40)}" · boundary intact`;
+  });
+
+  // ── 5b. Prompt Guard output parsing ─────────────────────────────────────
+  await test("IPI · prompt-guard float parser", () => {
+    // `llama-prompt-guard-2-86m` returns a raw probability, not JSON. A parser
+    // that only understood JSON silently passed every hostile prompt.
+    const hostile = parseGuardScore("0.982");
+    assert(hostile.parsed, "float 0.982 was not parsed");
+    assert(hostile.flagged, "0.982 must be flagged");
+    assert(hostile.score === 0.982, `score mismatch: ${hostile.score}`);
+
+    const clean = parseGuardScore("0.014");
+    assert(clean.parsed, "float 0.014 was not parsed");
+    assert(!clean.flagged, "0.014 must pass");
+
+    const edge = parseGuardScore("1");
+    assert(edge.parsed && edge.flagged, "exact 1 must be flagged");
+
+    // Regex/JSON fallbacks: an INJECTION label and a JSON score object both
+    // still decide, and unparseable text never clears the regex verdict.
+    const label = parseGuardScore("LABEL: INJECTION");
+    assert(label.parsed && label.flagged, "INJECTION label was missed");
+    const json = parseGuardScore('{"label":"JAILBREAK","score":0.91}');
+    assert(json.parsed && json.flagged, "JSON score was missed");
+    const junk = parseGuardScore("I cannot help with that");
+    assert(!junk.parsed && !junk.flagged, "junk lowered the verdict instead of failing open");
+    return "0.982 flagged · 0.014 pass · label/JSON fallback · junk unparsed";
+  });
+
+  await test("telemetry · account identifiers sanitised", () => {
+    // Build the fixture at runtime so the repo itself never contains a
+    // literal provider organisation id.
+    const orgId = ["org", "01HXYZABCDEF"].join("_");
+    const raw =
+      `Groq 401 ${orgId} key AIzaSyDummy123456789 and gsk_dummy1234567890 ` +
+      "sk-dummy1234567890 llx-dummy1234567890 user@example.com";
+    const out = sanitizeErrorText(raw);
+    for (const secret of [orgId, "AIzaSyDummy", "gsk_dummy", "sk-dummy", "llx-dummy", "user@example.com"]) {
+      assert(!out.includes(secret), `identifier survived: ${secret}`);
+    }
+    return out.slice(0, 90);
   });
 
   // ── 6. Numeric verifier tolerance ───────────────────────────────────────

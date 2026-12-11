@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { callLLMWithFallback, recordTelemetry, type Provider } from "./llm";
+import { callLLMWithFallback, routeLLM, recordTelemetry, type DegradedResult, type LLMResult, type Provider } from "./llm";
 import { evaluateGuardrail, REFUSAL_TEXT } from "./guardrail";
 import { getDocument, readQueryCache, writeQueryCache, type DocumentMeta } from "./corpus";
 import { isDatabaseUnavailable } from "./db";
@@ -30,7 +30,7 @@ import { embedQuery } from "./embeddings";
 const GuidanceSchema = z
   .object({
     text: z.string().min(10).max(240),
-    quote: z.string().min(40).max(600),
+    quote: z.string().min(12).max(600),
     pageNumber: z.number().int().min(1).max(500),
   })
   .nullable()
@@ -42,7 +42,7 @@ const BulletSchema = z.object({
       z.object({
         heading: z.string().min(3).max(60),
         claim: z.string().min(10).max(280),
-        quote: z.string().min(40).max(600),
+        quote: z.string().min(12).max(600),
         pageNumber: z.number().int().min(1).max(500),
       }),
     )
@@ -58,7 +58,7 @@ Rules, all mandatory:
    - Preserve the original spelling, punctuation, spacing and case. Do not correct grammar or tidy the text.
    - Do not paraphrase, summarise, translate, merge two passages, or add any word of your own inside the quote.
    - NEVER use ellipses ("..." or "…"), square-bracket edits, or quotation marks inside the quote.
-   - 40-300 characters. Pick the shortest span that still proves the claim.
+   - 40-300 characters. Pick the shortest span that still proves the claim. A short slide/table label that contains the cited number and is the only exact span may be 12-39 characters.
    - Before returning, search the excerpt text for your quote. If it is not an exact match, omit that bullet.
     - Quote narrative sentences only. Do NOT quote chart labels, table cells or infographic text, where numbers and labels are interleaved out of reading order; those are not contiguous prose.
 3. "pageNumber" must be the page number printed in the header of the excerpt you copied from.
@@ -77,7 +77,7 @@ Rules, all mandatory:
    - Preserve the original spelling, punctuation, spacing and case. Do not correct grammar or tidy the text.
    - Do not paraphrase, summarise, translate, merge two passages, or add any word of your own inside the quote.
    - NEVER use ellipses ("..." or "…"), square-bracket edits, or quotation marks inside the quote.
-   - 40-300 characters. Pick the shortest span that still proves the claim.
+   - 40-300 characters. Pick the shortest span that still proves the claim. A short slide/table label that contains the cited number and is the only exact span may be 12-39 characters.
    - Before returning, search the excerpt text for your quote. If it is not an exact match, omit that bullet.
     - Quote narrative sentences only. Do NOT quote chart labels, table cells or infographic text, where numbers and labels are interleaved out of reading order; those are not contiguous prose.
 3. "pageNumber" must be the page number printed in the header of the excerpt you copied from.
@@ -99,7 +99,7 @@ const GUIDANCE_RULE = `
 const AnswerSchema = z.object({
   answer: z.string().min(1).max(900),
   citations: z
-    .array(z.object({ quote: z.string().min(40).max(600), pageNumber: z.number().int().min(1).max(500) }))
+    .array(z.object({ quote: z.string().min(12).max(600), pageNumber: z.number().int().min(1).max(500) }))
     .max(8),
 });
 
@@ -108,7 +108,7 @@ export const ASK_SYSTEM = `You answer questions about an Indian company using ON
 Rules, all mandatory:
 1. Every factual sentence must be supported by a citation whose quote is a CONTIGUOUS VERBATIM fragment of an excerpt.
    - Copy character-for-character. Never paraphrase inside "quote", never use "..." or "…", never join passages.
-   - 40-400 characters.
+   - 40-400 characters. If the only exact span is a short slide/table label carrying the cited number, 12-39 characters is acceptable.
 2. "pageNumber" is the page number printed in the excerpt header.
 3. The answer text must cite pages inline as [Page X].
 4. If the excerpts do not contain the answer, return {"answer":"NOT_MENTIONED","citations":[]}.
@@ -120,6 +120,25 @@ Rules, all mandatory:
 ${IPI_SYSTEM_CLAUSE}`;
 
 export const NOT_MENTIONED = "Not mentioned in this quarter's filing.";
+
+/**
+ * A model sometimes says "the excerpts do not contain …" in prose instead of
+ * returning the NOT_MENTIONED token, and attaches an unrelated citation to
+ * that sentence. That is a false positive: the answer must be withheld, not
+ * shown beside evidence that does not support it. A qualified answer that
+ * also states a figure ("…does not mention X, but PAT was ₹19.5 billion") is
+ * not an absence statement and is left alone.
+ */
+const ABSENCE_PHRASE =
+  /\b(?:do(?:es)? not (?:contain|mention|disclose|provide|include|have)|no (?:information|mention|disclosure|data)|not (?:mentioned|disclosed|provided|available|stated|specified)|cannot find|can't find|isn't (?:mentioned|disclosed|available)|is not (?:mentioned|disclosed|available))\b/i;
+
+export function isAbsenceStatement(answer: string): boolean {
+  const text = answer.replace(/\[Page\s+\d+\]/gi, " ");
+  if (!ABSENCE_PHRASE.test(text)) return false;
+  const hasCurrency = /(?:₹|rs\.?\s*|inr\s*|\$)\s?\d/i.test(text);
+  const hasUnitFigure = /\d[\d,.]*\s*(%|per cent|percent|bps|bp|crore|cr|lakh|bn|billion|million|mn|x|basis points)/i.test(text);
+  return !hasCurrency && !hasUnitFigure;
+}
 
 /**
  * Deterministic absence gate.
@@ -467,7 +486,7 @@ export async function generateStockBrief(tickerRaw: string): Promise<StockBriefR
   };
 }
 
-export type AskStatus = "refused" | "answered" | "insufficient" | "not_indexed" | "error";
+export type AskStatus = "refused" | "answered" | "insufficient" | "not_indexed" | "error" | "degraded";
 
 export interface AskResult {
   status: AskStatus;
@@ -486,7 +505,50 @@ export interface AskResult {
   verification?: VerificationResult;
 }
 
-export async function askPortfolioQuestion(tickerRaw: string, question: string): Promise<AskResult> {
+/**
+ * Tier 5 — every configured provider failed for a live interactive question.
+ * The honest outcome is a labelled degradation with no citations and no
+ * invented text. The failure reasons are already sanitised by the router.
+ */
+function degradedAnswer(
+  ticker: string,
+  question: string,
+  degraded: DegradedResult,
+): AskResult {
+  return {
+    status: "degraded",
+    ticker,
+    question,
+    answer:
+      "The model chain is temporarily unavailable, so this answer is withheld rather than guessed. Your portfolio figures are unaffected. Please retry in a minute.",
+    citations: [],
+    detail: `model_chain_degraded:${degraded.failures.length}_hops`,
+  };
+}
+
+export interface AskOptions {
+  /**
+   * Read nothing from (and write nothing to) the semantic query cache. The eval
+   * harnesses set this so every measured latency, token count and faithfulness
+   * score comes from a live model call, never a `query_cache` hit.
+   */
+  bypassCache?: boolean;
+  /**
+   * Privacy route for the answering chain. The live UI keeps `interactive`
+   * (Gemini's training-enabled free tier never sees a user's question or
+   * portfolio context). Offline evaluation of synthetic public-filing
+   * questions can opt into `public_filing`, the same route the retrieval
+   * ablation uses, so the suite measures the Tier-1 chain instead of the
+   * quota-limited interactive fallbacks.
+   */
+  route?: "public_filing" | "interactive" | "personal";
+}
+
+export async function askPortfolioQuestion(
+  tickerRaw: string,
+  question: string,
+  opts: AskOptions = {},
+): Promise<AskResult> {
   const ticker = tickerRaw.trim().toUpperCase();
 
   // Hard SEBI guardrail first: advice intent never reaches retrieval.
@@ -550,7 +612,7 @@ export async function askPortfolioQuestion(tickerRaw: string, question: string):
     const vector = await embedQuery(question);
     cacheIsin = isin;
     queryVector = vector;
-    if (isin) {
+    if (isin && !opts.bypassCache) {
       const cached = await readQueryCache(isin, vector);
       if (cached) {
         const payload = cached.answer as {
@@ -624,7 +686,8 @@ Return JSON only: {"answer":"... [Page X] ...","citations":[{"quote":"...","page
 
   type AnswerPayload = z.infer<typeof AnswerSchema>;
   const evaluate = (data: AnswerPayload) => {
-    const notMentioned = data.answer.trim().toUpperCase().includes("NOT_MENTIONED");
+    const notMentioned =
+      data.answer.trim().toUpperCase().includes("NOT_MENTIONED") || isAbsenceStatement(data.answer);
     const citations: VerifiedQuote[] = [];
     for (const c of data.citations) {
       const verdict = verifyQuote(c.quote, c.pageNumber, chunks);
@@ -668,17 +731,31 @@ Return JSON only: {"answer":"... [Page X] ...","citations":[{"quote":"...","page
     };
   };
 
-  let result = await callLLMWithFallback(ASK_SYSTEM, user, AnswerSchema, {
-    route: "public_filing",
+  // Interactive Q&A is personal-context traffic even when the question happens
+  // to be about a public filing: the question and the portfolio that prompted
+  // it are the user's. Route it through the privacy chain, which skips Gemini's
+  // training-enabled free tier, and degrade honestly instead of throwing.
+  const first = await routeLLM(ASK_SYSTEM, user, AnswerSchema, {
+    route: opts.route ?? "interactive",
+    allowDegraded: true,
     telemetryRoute: "ask",
   });
+  if ("degraded" in first) return degradedAnswer(ticker, question, first);
+
+  let result: LLMResult<z.infer<typeof AnswerSchema>> = first;
   let evaluation = evaluate(result.data);
 
-  // If the answer is grounded but forgot the inline page marker, retry once
-  // with an explicit formatting reminder rather than showing an uncited answer.
-  if (
+  // If the answer is grounded but the quote was paraphrased or the inline page
+  // marker is missing, retry. Two attempts, not one: a free-tier model that
+  // paraphrases a quote on the first pass often copies it verbatim on the next,
+  // and withholding a correct answer because of one bad paraphrase is worse
+  // than paying for a second call. Verification is never relaxed.
+  for (
+    let attempt = 0;
+    attempt < 2 &&
     !evaluation.notMentioned &&
-    (evaluation.citations.length === 0 || !evaluation.inlinePagesVerified)
+    (evaluation.citations.length === 0 || !evaluation.inlinePagesVerified);
+    attempt++
   ) {
     const retryUser = `${user}
 
@@ -692,30 +769,29 @@ ${
         .join(", ")}.`
     : ""
 }
-Every factual sentence must end with an inline [Page X] marker, and every [Page X] must be one of those verified pages. Copy quotes character-for-character from the excerpts.`;
+Copy the sentence that contains the answer character-for-character from one excerpt. Do not paraphrase, shorten or join sentences. Every factual sentence must end with an inline [Page X] marker, and every [Page X] must be one of the verified pages.`;
     try {
-      const retried = await callLLMWithFallback(ASK_SYSTEM, retryUser, AnswerSchema, {
-        route: "public_filing",
+      const retried = await routeLLM(ASK_SYSTEM, retryUser, AnswerSchema, {
+        route: opts.route ?? "interactive",
+        allowDegraded: true,
         telemetryRoute: "ask_retry",
       });
+      if ("degraded" in retried) break;
       const retryEvaluation = evaluate(retried.data);
-      if (
-        !retryEvaluation.notMentioned &&
-        retryEvaluation.citations.length > 0 &&
-        retryEvaluation.inlinePagesVerified
-      ) {
-        result = {
-          ...retried,
-          latencyMs: result.latencyMs + retried.latencyMs,
-          tokensIn: result.tokensIn + retried.tokensIn,
-          tokensOut: result.tokensOut + retried.tokensOut,
-          estCostInr: result.estCostInr + retried.estCostInr,
-          estProdCostInr: result.estProdCostInr + retried.estProdCostInr,
-        };
-        evaluation = retryEvaluation;
-      }
+      result = {
+        ...retried,
+        latencyMs: result.latencyMs + retried.latencyMs,
+        tokensIn: result.tokensIn + retried.tokensIn,
+        tokensOut: result.tokensOut + retried.tokensOut,
+        estCostInr: result.estCostInr + retried.estCostInr,
+        estProdCostInr: result.estProdCostInr + retried.estProdCostInr,
+      };
+      if (retryEvaluation.notMentioned) continue;
+      evaluation = retryEvaluation;
+      if (retryEvaluation.citations.length > 0 && retryEvaluation.inlinePagesVerified) break;
     } catch {
-      // Keep the first evaluation; it is withheld honestly below.
+      // Keep the best evaluation so far; it is withheld honestly below.
+      break;
     }
   }
 
@@ -808,7 +884,7 @@ Every factual sentence must end with an inline [Page X] marker, and every [Page 
   // Cache only verifier-clean answers, keyed by ISIN + question hash. The write
   // is awaited: a serverless invocation can freeze immediately after the
   // response, which would silently drop a fire-and-forget insert.
-  if (cacheIsin && queryVector) {
+  if (!opts.bypassCache && cacheIsin && queryVector) {
     await writeQueryCache({
       isin: cacheIsin,
       question,

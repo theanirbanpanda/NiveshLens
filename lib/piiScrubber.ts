@@ -35,7 +35,7 @@ const RULES: Rule[] = [
   },
   // Indian mobile numbers.
   { name: "phone", re: /(?:\+91[\s-]?)?\b[6-9]\d{9}\b/g, replace: "[PHONE_REDACTED]" },
-  // Broker client IDs such as MMV507, AB12345. ISINs and fiscal labels are
+  // Broker client IDs such as ZZ9999, AB12345. ISINs and fiscal labels are
   // excluded so public filing text is not mangled.
   {
     name: "client_id",

@@ -31,6 +31,15 @@ export function collapsed(s: string): string {
 }
 
 export const MIN_QUOTE_CHARS = 40;
+/**
+ * A number-carrying span from a slide, table or headline is admissible from 12
+ * characters. Deck labels like "18.04 Mn Retail Area (sq. ft.)" are 31
+ * characters and are the only place the figure exists; a metric such as
+ * "PAT ₹19.5 bn" is 12. The span is still matched as an exact substring of the
+ * chunk, and the digit is what makes it specific, so a 12-character numeric
+ * span cannot pass on generic prose.
+ */
+export const MIN_NUMERIC_QUOTE_CHARS = 12;
 export const MAX_QUOTE_CHARS = 600;
 
 export interface VerifiedQuote {
@@ -55,13 +64,14 @@ export function verifyQuote(
   chunks: Array<RetrievedChunk & { excerptId: string }>,
 ): VerifyResult {
   const raw = quote.trim().replace(/^["'“”]+|["'“”]+$/g, "");
-  if (raw.length < MIN_QUOTE_CHARS) return { ok: false, reason: "too_short" };
+  const shortButSpecific = raw.length >= MIN_NUMERIC_QUOTE_CHARS && /\d/.test(raw);
+  if (raw.length < MIN_QUOTE_CHARS && !shortButSpecific) return { ok: false, reason: "too_short" };
   if (raw.length > MAX_QUOTE_CHARS) return { ok: false, reason: "too_long" };
   // An ellipsis means the model joined two passages; that is not verbatim.
   if (/\.\.\.|…/.test(raw)) return { ok: false, reason: "ellipsis" };
 
   const needle = normalize(raw);
-  if (needle.length < MIN_QUOTE_CHARS * 0.6) return { ok: false, reason: "too_short" };
+  if (needle.length < MIN_NUMERIC_QUOTE_CHARS) return { ok: false, reason: "too_short" };
   const needleCollapsed = collapsed(raw);
 
   for (const chunk of chunks) {
@@ -69,7 +79,7 @@ export function verifyQuote(
     const haystackCollapsed = collapsed(chunk.content);
     const found =
       haystack.includes(needle) ||
-      (needleCollapsed.length >= MIN_QUOTE_CHARS * 0.6 && haystackCollapsed.includes(needleCollapsed));
+      (needleCollapsed.length >= MIN_NUMERIC_QUOTE_CHARS && haystackCollapsed.includes(needleCollapsed));
     if (found) {
       return {
         ok: true,

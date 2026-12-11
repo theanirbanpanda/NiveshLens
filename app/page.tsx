@@ -3,6 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ColumnKey } from "@/lib/parser";
 import type { HoldingComputed, HoldingsFileMeta, RiskReport } from "@/lib/types";
+import { computeTax, type TaxSummary } from "@/lib/taxEngine";
+import type { ContagionResult } from "@/lib/contagionEngine";
+import { ContagionPanel } from "./components/ContagionPanel";
+import {
+  IpoAccountabilityPanel,
+  type IpoAccountabilityResponse,
+  type PromiseLedgerResponse,
+} from "./components/IpoAccountabilityPanel";
+import { TaxSurveillancePanel } from "./components/TaxSurveillancePanel";
+import { MiniStat, money } from "./components/ui";
 
 /* ------------------------------------------------------------------ types */
 
@@ -108,7 +118,7 @@ interface Citation {
 }
 
 interface AskResult {
-  status: "refused" | "answered" | "insufficient" | "not_indexed" | "error";
+  status: "refused" | "answered" | "insufficient" | "not_indexed" | "error" | "degraded";
   answer: string;
   citations: Citation[];
   detail?: string;
@@ -173,6 +183,7 @@ interface PortfolioResult {
   provider?: string;
   latencyMs?: number;
   detail?: string;
+  verification?: AskResult["verification"];
 }
 
 interface ApiError {
@@ -186,11 +197,6 @@ type ScanState = "queued" | "scanning" | "indexed" | "no_filing" | "failed";
 
 /* -------------------------------------------------------------- formatting */
 
-const money = new Intl.NumberFormat("en-IN", {
-  style: "currency",
-  currency: "INR",
-  maximumFractionDigits: 0,
-});
 const money2 = new Intl.NumberFormat("en-IN", {
   style: "currency",
   currency: "INR",
@@ -298,6 +304,37 @@ export default function HomePage() {
       setBusy(false);
       setError(err instanceof Error ? err.message : "Sample file could not be loaded.");
       setErrorKind("generic");
+    }
+  }
+
+  /**
+   * One-click showcase. The server builds it from the anonymised DEMO-USER
+   * file plus live bhavcopy closes; no personal client id or PAN is involved.
+   */
+  async function loadDemo() {
+    setBusy(true);
+    setError(null);
+    setPortfolioAsk(null);
+    setAskError(null);
+    setLastFile(null);
+    try {
+      const res = await fetch("/api/demo-portfolio", { cache: "no-store" });
+      const json = (await res.json()) as AnalyzeResponse & ApiError;
+      if (!res.ok) {
+        setErrorKind(isDatabaseFailure(res, json) ? "db" : "generic");
+        throw new Error(json.message ?? "The demo portfolio could not be loaded.");
+      }
+      setPendingFile(null);
+      setData(json);
+      setNewlyIndexed(new Set());
+      setScan({});
+      setFlags(null);
+    } catch (err) {
+      setData(null);
+      setError(err instanceof Error ? err.message : "The demo portfolio could not be loaded.");
+      setErrorKind("generic");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -529,6 +566,13 @@ export default function HomePage() {
               className="min-h-11 rounded-xl bg-emerald-400 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-50"
             >
               Load Sample Portfolio
+            </button>
+            <button
+              onClick={() => void loadDemo()}
+              disabled={busy}
+              className="min-h-11 rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-2.5 text-sm font-semibold text-emerald-200 transition hover:bg-emerald-400/20 disabled:opacity-50"
+            >
+              Load Demo Portfolio
             </button>
           </div>
           <p className="mt-4 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
@@ -873,6 +917,8 @@ function Report({
         </Kpi>
       </section>
 
+      <DiagnosticsPanel holdings={holdings} risk={risk} />
+
       <TriageCard risk={risk} />
 
       <CrossRiskCard
@@ -1017,6 +1063,137 @@ function Report({
 }
 
 /* ------------------------------------------------------------ risk cards */
+function DiagnosticsPanel({ holdings, risk }: { holdings: ApiHolding[]; risk: RiskReport }) {
+  const [tab, setTab] = useState<"exposure" | "ipo" | "tax">("exposure");
+  const [contagion, setContagion] = useState<ContagionResult | null>(null);
+  const [ipo, setIpo] = useState<IpoAccountabilityResponse | null>(null);
+  const [ledger, setLedger] = useState<PromiseLedgerResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const requestKey = holdings
+    .map((h) => `${h.symbol}:${h.isin}:${Math.round(h.currentValue)}`)
+    .join("|");
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    const payload = holdings.map((h) => ({
+      symbol: h.symbol,
+      isin: h.isin,
+      sector: h.sector,
+      currentValue: h.currentValue,
+      weightPct: h.weightPct,
+      isEtf: h.isEtf,
+    }));
+    const post = (url: string) =>
+      fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ holdings: payload }),
+      });
+
+    void Promise.all([post("/api/contagion"), post("/api/ipo-accountability"), post("/api/promise-ledger")])
+      .then(async ([cRes, iRes, lRes]) => {
+        const cJson = (await cRes.json()) as ContagionResult & ApiError;
+        const iJson = (await iRes.json()) as IpoAccountabilityResponse & ApiError;
+        const lJson = (await lRes.json()) as PromiseLedgerResponse & ApiError;
+        if (cancelled) return;
+        const failed = !cRes.ok || !iRes.ok || !lRes.ok;
+        if (failed) {
+          setError(
+            [cJson, iJson, lJson]
+              .map((j) => j.message ?? j.error)
+              .filter(Boolean)
+              .slice(0, 1)
+              .join(" ") || "The diagnostic engines could not be reached.",
+          );
+        }
+        if (cRes.ok) setContagion(cJson);
+        if (iRes.ok) setIpo(iJson);
+        if (lRes.ok) setLedger(lJson);
+      })
+      .catch(() => {
+        if (!cancelled) setError("The diagnostic engines could not be reached. Retry in a moment.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestKey]);
+
+  const tax: TaxSummary = useMemo(
+    () =>
+      computeTax(
+        holdings.map((h) => ({
+          symbol: h.symbol,
+          isin: h.isin,
+          sector: h.sector,
+          isEtf: h.isEtf,
+          qty: h.qty,
+          qtyLongTerm: h.qtyLongTerm ?? null,
+          investedValue: h.investedValue,
+          currentValue: h.currentValue,
+          pnl: h.pnl,
+          ltp: h.ltp,
+        })),
+      ),
+    [holdings],
+  );
+
+  const tabs = [
+    { id: "exposure" as const, label: "True exposure" },
+    { id: "ipo" as const, label: "IPO & promises" },
+    { id: "tax" as const, label: "Tax & surveillance" },
+  ];
+
+  return (
+    <section className="rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold text-slate-100">Diagnostic X-rays</h2>
+          <p className="mt-0.5 break-words text-[11px] leading-relaxed text-slate-500">
+            True economics, IPO accountability and FY26–27 tax math. Every number is computed in code.
+          </p>
+        </div>
+        {loading && <span className="text-[11px] text-emerald-300">Loading engines…</span>}
+      </div>
+
+      <div role="tablist" aria-label="Diagnostic modules" className="mt-4 grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#0B0F14] p-1">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            aria-selected={tab === t.id}
+            onClick={() => setTab(t.id)}
+            className={`min-h-9 rounded-lg px-2 py-1.5 text-[11px] font-medium transition sm:text-xs ${
+              tab === t.id ? "bg-emerald-400 text-slate-950" : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {error && (
+        <p className="mt-3 break-words rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+          {error}
+        </p>
+      )}
+
+      <div className="mt-4">
+        {tab === "exposure" && <ContagionPanel data={contagion} loading={loading} />}
+        {tab === "ipo" && <IpoAccountabilityPanel data={ipo} ledger={ledger} loading={loading} />}
+        {tab === "tax" && <TaxSurveillancePanel tax={tax} surveillance={risk.surveillance} />}
+      </div>
+    </section>
+  );
+}
 
 function TriageCard({ risk }: { risk: RiskReport }) {
   const styles = {
@@ -1378,6 +1555,15 @@ function PortfolioAsk({
           )}
           <p className="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
             <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5">{result.basis}</span>
+            {result.verification && !result.verification.passed && (
+              <span
+                className="rounded-full border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 font-semibold text-amber-200"
+                title={result.verification.unverified_claims.map((c) => `${c.claim} (${c.reason})`).join("; ")}
+              >
+                Unverified · {result.verification.unverified_claims.length} claim
+                {result.verification.unverified_claims.length === 1 ? "" : "s"}
+              </span>
+            )}
             {result.provider && <span>{result.provider}</span>}
             {result.latencyMs !== undefined && <span className="money">{result.latencyMs} ms</span>}
           </p>
@@ -1863,7 +2049,10 @@ function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => void }) 
                     className={`mt-3 rounded-xl border px-3 py-3 text-sm ${
                       ask.status === "refused"
                         ? "border-amber-400/30 bg-amber-400/10 text-amber-100"
-                        : ask.status === "insufficient" || ask.status === "not_indexed" || ask.status === "error"
+                        : ask.status === "insufficient" ||
+                            ask.status === "not_indexed" ||
+                            ask.status === "error" ||
+                            ask.status === "degraded"
                           ? "border-white/10 bg-white/5 text-slate-300"
                           : "border-emerald-400/25 bg-emerald-400/[0.07] text-slate-100"
                     }`}
@@ -1876,6 +2065,11 @@ function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => void }) 
                     {ask.status === "insufficient" && (
                       <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                         Withheld · no verified quote
+                      </p>
+                    )}
+                    {ask.status === "degraded" && (
+                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                        Model chain unavailable · no answer invented
                       </p>
                     )}
                     <p className="break-words leading-relaxed">
@@ -2015,15 +2209,6 @@ function FundamentalsBlock({ fundamentals }: { fundamentals: Fundamentals }) {
         </div>
       )}
     </section>
-  );
-}
-
-function MiniStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0 rounded-lg bg-white/[0.03] px-2.5 py-2">
-      <p className="truncate text-[10px] uppercase tracking-wide text-slate-500">{label}</p>
-      <p className="money mt-0.5 truncate text-xs font-semibold text-slate-200">{value}</p>
-    </div>
   );
 }
 

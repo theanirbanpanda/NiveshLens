@@ -40,6 +40,8 @@ const HoldingSchema = z.object({
   pnl: z.number().finite(),
   pnlPct: z.number().finite(),
   isEtf: z.boolean(),
+  qtyLongTerm: z.number().finite().nonnegative().optional(),
+  reportedPnl: z.number().finite().optional(),
 });
 
 const HoldingsSchema = z.array(HoldingSchema);
@@ -480,6 +482,12 @@ function buildPortfolio(opts: BuildOptions): ParsedPortfolio {
   const cSector = columns.sector;
   const cIsin = columns.isin;
 
+  // Extra Zerodha columns that are not part of the core price/quantity mapping
+  // but are required by the FY26–27 tax engine.
+  const extraCols = buildColumns(rows[headerIdx] ?? []);
+  const cQtyLong = pick(extraCols, "quantity long term", "qty long term", "long term quantity");
+  const cReportedPnl = pick(extraCols, "unrealized p&l", "unrealised p&l");
+
   if (cSymbol === undefined || cQty === undefined) {
     throw new Error(
       `Could not identify the symbol and quantity columns in "${sheetName}". ` +
@@ -551,6 +559,8 @@ function buildPortfolio(opts: BuildOptions): ParsedPortfolio {
       pnl,
       pnlPct,
       isEtf,
+      ...(cQtyLong !== undefined ? { qtyLongTerm: Math.max(0, num(row[cQtyLong])) } : {}),
+      ...(cReportedPnl !== undefined ? { reportedPnl: num(row[cReportedPnl]) } : {}),
     };
 
     const parsed = HoldingSchema.safeParse(candidate);

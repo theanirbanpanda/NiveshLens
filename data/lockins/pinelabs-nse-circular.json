@@ -1,0 +1,17 @@
+{
+  "generatedFrom": "NSE listing circular NSE/CML/71280 dated 2025-11-13, Annexure I lock-in details. Circular ref 2212/2025.",
+  "sourceUrl": "https://www.steelcitynettrade.com/Circulars/Listing%20of%20Equity%20Shares%20of%20Pine%20Labs%20Limited%20(IPO).pdf",
+  "ticker": "PINELABS",
+  "isin": "INE15B701018",
+  "companyName": "Pine Labs Limited",
+  "listingDate": "2025-11-14",
+  "totalShares": 1148276377,
+  "issuePriceInr": 221,
+  "tranches": [
+    { "unlockDate": "2025-11-13", "unlockType": "other_exchange_lockin", "unlockingShares": 27556978, "note": "Lock-in up to 13-Nov-2025 (pre-listing tranche in Annexure I)." },
+    { "unlockDate": "2025-12-05", "unlockType": "other_exchange_lockin", "unlockingShares": 19782460, "note": "3,012,707 + 16,769,753 shares, lock-in up to 05-Dec-2025." },
+    { "unlockDate": "2025-12-11", "unlockType": "anchor_30d", "unlockingShares": 39679473, "note": "Anchor 30-day tranche, lock-in up to 11-Dec-2025." },
+    { "unlockDate": "2026-02-09", "unlockType": "anchor_90d", "unlockingShares": 39679513, "note": "Anchor 90-day tranche, lock-in up to 09-Feb-2026." },
+    { "unlockDate": "2026-05-12", "unlockType": "pre_ipo_6m", "unlockingShares": 923573735, "note": "72,105 + 443,100,023 + 480,401,607 pre-IPO shares, lock-in up to 12-May-2026." }
+  ]
+}

@@ -57,6 +57,15 @@ const ADVICE_PATTERNS: Array<{ id: string; re: RegExp }> = [
     id: "advice_modal",
     re: /\b(should i|shall i|do you (think|suggest|recommend)|what should i do|is it (a )?good time|time to (buy|sell))\b/i,
   },
+  {
+    id: "timing",
+    re: /\b(right|good|best|perfect) time to (buy|sell|exit|enter|invest|switch|book|accumulate)\b/i,
+  },
+  {
+    // "Is now the right moment to exit TCS?" / "Should I get out of Infosys?"
+    id: "exit_advice",
+    re: /\b(should|shall|is it|is now)\b[^.?!]{0,40}\b(exit|switch|book (profit|loss)|get out)\b/i,
+  },
   { id: "stop_loss", re: /\b(stop ?loss|stoploss)\b/i },
 ];
 

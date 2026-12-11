@@ -218,7 +218,7 @@ def upsert_many(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Optional R2 / S3 storage
+# Filing PDF archive: Supabase Storage (no card) first, R2 second
 # ─────────────────────────────────────────────────────────────────────────────
 def r2_client():
     """Return a boto3 S3 client for Cloudflare R2, or None with a warning."""
@@ -255,6 +255,150 @@ def r2_upload(client, key: str, body: bytes, content_type: str) -> bool:
         ContentType=content_type,
     )
     return True
+
+
+def _supabase_headers() -> dict[str, str]:
+    key = env("SUPABASE_SERVICE_KEY")
+    return {"Authorization": f"Bearer {key}", "apikey": key}
+
+
+def _ensure_supabase_bucket(bucket: str) -> None:
+    """Create the private bucket on first use; ignore 'already exists'."""
+    base = env("SUPABASE_URL").rstrip("/")
+    headers = _supabase_headers()
+    res = requests.get(f"{base}/storage/v1/bucket", headers=headers, timeout=30)
+    if res.status_code == 200:
+        names = {str(b.get("name") or b.get("id") or "") for b in res.json()}
+        if bucket in names:
+            return
+    created = requests.post(
+        f"{base}/storage/v1/bucket",
+        headers={**headers, "Content-Type": "application/json"},
+        json={"id": bucket, "name": bucket, "public": False},
+        timeout=30,
+    )
+    if created.status_code not in (200, 201) and "already exists" not in created.text.lower():
+        raise RuntimeError(
+            f"bucket create failed: {created.status_code} {created.text[:120]}"
+        )
+
+
+def _supabase_upload(bucket: str, key: str, body: bytes, content_type: str) -> None:
+    base = env("SUPABASE_URL").rstrip("/")
+    res = requests.post(
+        f"{base}/storage/v1/object/{bucket}/{key}",
+        headers={
+            **_supabase_headers(),
+            "Content-Type": content_type,
+            "x-upsert": "true",
+        },
+        data=body,
+        timeout=120,
+    )
+    if res.status_code not in (200, 201):
+        raise RuntimeError(f"upload failed: {res.status_code} {res.text[:160]}")
+
+
+def _supabase_used_bytes(bucket: str, prefix: str = "", depth: int = 0) -> int:
+    """Total object bytes in a bucket, walking folder prefixes."""
+    base = env("SUPABASE_URL").rstrip("/")
+    total = 0
+    offset = 0
+    while True:
+        res = requests.post(
+            f"{base}/storage/v1/object/list/{bucket}",
+            headers={**_supabase_headers(), "Content-Type": "application/json"},
+            json={"prefix": prefix, "limit": 1000, "offset": offset},
+            timeout=60,
+        )
+        res.raise_for_status()
+        rows = res.json()
+        for entry in rows:
+            name = str(entry.get("name") or "")
+            path = f"{prefix}{name}"
+            if entry.get("id") is None and depth < 4:
+                total += _supabase_used_bytes(bucket, f"{path}/", depth + 1)
+            else:
+                total += int((entry.get("metadata") or {}).get("size") or 0)
+        if len(rows) < 1000:
+            return total
+        offset += 1000
+
+
+def filings_archive():
+    """Return ``(label, put)`` for the configured PDF archive, else ``(None, None)``.
+
+    Supabase Storage is preferred: the project already uses it, it needs no
+    payment card, and the service key is already available to the ETL. Cloudflare
+    R2 is used when R2_* is configured. With neither, PDFs stay in the runner
+    cache and the parsed text still reaches Postgres, so answers keep working.
+
+    The free plan has 1 GB of file storage, so the archive enforces two hard
+    caps and stops storing rather than silently blowing the quota:
+
+    * ``ARCHIVE_FILE_MAX_MB`` (default 10) — one oversized scan is skipped.
+    * ``ARCHIVE_MAX_MB`` (default 700) — leaves ~300 MB of headroom for the
+      database snapshots and future documents.
+
+    A skipped PDF never loses its text: ``filings.parsed_text`` and the official
+    BSE URL are already stored.
+    """
+    if env("ARCHIVE_PDFS", "1").lower() in ("0", "false", "no", "off"):
+        info("PDF archiving disabled (ARCHIVE_PDFS=0); text still indexed")
+        return None, None
+
+    bucket = env("SUPABASE_STORAGE_BUCKET", "filings")
+    file_cap_mb = float(env("ARCHIVE_FILE_MAX_MB", "10"))
+    total_cap_mb = float(env("ARCHIVE_MAX_MB", "700"))
+    file_cap = int(file_cap_mb * 1024 * 1024)
+    total_cap = int(total_cap_mb * 1024 * 1024)
+
+    if env("SUPABASE_URL") and env("SUPABASE_SERVICE_KEY"):
+        try:
+            _ensure_supabase_bucket(bucket)
+            used = _supabase_used_bytes(bucket)
+        except Exception as exc:  # noqa: BLE001
+            warn(f"Supabase Storage unavailable ({exc}); trying R2 or local cache")
+        else:
+            def put(key: str, body: bytes, content_type: str) -> bool:
+                nonlocal used
+                size_mb = len(body) / 1048576
+                if len(body) > file_cap:
+                    warn(
+                        f"archive skipped {key}: {size_mb:.1f} MB exceeds "
+                        f"{file_cap_mb:.0f} MB per-file cap (text kept)"
+                    )
+                    return False
+                if used + len(body) > total_cap:
+                    warn(
+                        f"archive full: {used / 1048576:.0f} MB of "
+                        f"{total_cap_mb:.0f} MB used; {key} kept as text only"
+                    )
+                    return False
+                _supabase_upload(bucket, key, body, content_type)
+                used += len(body)
+                return True
+
+            info(
+                f"filing archive: Supabase Storage bucket '{bucket}' · "
+                f"{used / 1048576:.1f} MB of {total_cap_mb:.0f} MB used"
+            )
+            return f"supabase:{bucket}", put
+
+    client = r2_client()
+    if client is not None:
+        def put(key: str, body: bytes, content_type: str) -> bool:
+            # R2 shares the bucket with nothing else; keep the historical
+            # `filings/` prefix there so existing objects stay addressable.
+            return r2_upload(client, f"filings/{key}", body, content_type)
+
+        return f"r2:{env('R2_BUCKET')}", put
+
+    warn(
+        "no filing archive configured (Supabase Storage or R2); "
+        "PDFs stay in .cache/etl"
+    )
+    return None, None
 
 
 # ─────────────────────────────────────────────────────────────────────────────

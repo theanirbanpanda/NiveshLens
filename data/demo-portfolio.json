@@ -1,0 +1,102 @@
+{
+  "label": "DEMO-USER showcase portfolio — illustrative quantities, real NSE closes",
+  "note": "Anonymised demonstration portfolio. Symbols are real NSE tickers; quantities and cost bases are fictional, and live prices come from the latest bhavcopy. No personal client ID, PAN, file or holding belongs to a real person.",
+  "holdings": [
+    {
+      "symbol": "ASIANPAINT",
+      "isin": "INE021A01026",
+      "sector": "PAINTS",
+      "qty": 24,
+      "avgPrice": 2450,
+      "qtyLongTerm": 24
+    },
+    {
+      "symbol": "ATHERENERG",
+      "isin": "INE0LEZ01016",
+      "sector": "AUTOMOBILE",
+      "qty": 60,
+      "avgPrice": 1420,
+      "qtyLongTerm": 60
+    },
+    {
+      "symbol": "PINELABS",
+      "isin": "INE15B701018",
+      "sector": "FINTECH",
+      "qty": 80,
+      "avgPrice": 165,
+      "qtyLongTerm": 80
+    },
+    {
+      "symbol": "ITC",
+      "isin": "INE154A01025",
+      "sector": "FMCG",
+      "qty": 200,
+      "avgPrice": 415,
+      "qtyLongTerm": 200
+    },
+    {
+      "symbol": "HDFCBANK",
+      "isin": "INE040A01034",
+      "sector": "PRIVATE BANK",
+      "qty": 30,
+      "avgPrice": 800,
+      "qtyLongTerm": 30
+    },
+    {
+      "symbol": "TCS",
+      "isin": "INE467B01029",
+      "sector": "IT SERVICES",
+      "qty": 20,
+      "avgPrice": 2900,
+      "qtyLongTerm": 8
+    },
+    {
+      "symbol": "INFY",
+      "isin": "INE009A01021",
+      "sector": "IT SERVICES",
+      "qty": 40,
+      "avgPrice": 1350,
+      "qtyLongTerm": 0
+    },
+    {
+      "symbol": "RELIANCE",
+      "isin": "INE002A01018",
+      "sector": "OIL & GAS",
+      "qty": 60,
+      "avgPrice": 1250,
+      "qtyLongTerm": 60
+    },
+    {
+      "symbol": "TRENT",
+      "isin": "INE849A01020",
+      "sector": "RETAILING",
+      "qty": 10,
+      "avgPrice": 3000,
+      "qtyLongTerm": 4
+    },
+    {
+      "symbol": "KPITTECH",
+      "isin": "INE04I401011",
+      "sector": "AUTO TECHNOLOGY",
+      "qty": 50,
+      "avgPrice": 650,
+      "qtyLongTerm": 0
+    },
+    {
+      "symbol": "GOLDIETF-E",
+      "isin": "INF109KC1NT3",
+      "sector": "ETF",
+      "qty": 150,
+      "avgPrice": 105,
+      "qtyLongTerm": 150
+    },
+    {
+      "symbol": "SILVERIETF-E",
+      "isin": "INF109KC1Y56",
+      "sector": "ETF",
+      "qty": 120,
+      "avgPrice": 175,
+      "qtyLongTerm": 120
+    }
+  ]
+}

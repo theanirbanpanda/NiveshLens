@@ -117,10 +117,14 @@ async function ingestOne(entry: ManifestEntry): Promise<string> {
     await client.query("begin");
     for (let i = 0; i < chunks.length; i++) {
       await client.query(
-        `insert into filing_chunks (ticker, quarter, page_number, chunk_index, content, embedding)
-         values ($1,$2,$3,$4,$5,$6::vector)
+        `insert into filing_chunks
+           (ticker, quarter, page_number, chunk_index, content, embedding, doc_type,
+            fiscal_period, contextual_content)
+         values ($1,$2,$3,$4,$5,$6::vector,'transcript',$2,$7)
          on conflict (ticker, quarter, page_number, chunk_index)
-         do update set content = excluded.content, embedding = excluded.embedding`,
+         do update set content = excluded.content, embedding = excluded.embedding,
+                       doc_type = excluded.doc_type, fiscal_period = excluded.fiscal_period,
+                       contextual_content = excluded.contextual_content`,
         [
           entry.ticker,
           entry.quarter,
@@ -128,6 +132,7 @@ async function ingestOne(entry: ManifestEntry): Promise<string> {
           chunks[i].chunk_index,
           chunks[i].content,
           toPgVector(vectors[i]),
+          `[${entry.company} | transcript | ${entry.quarter} | Page ${chunks[i].page_number}]\n${chunks[i].content}`,
         ],
       );
     }

@@ -14,10 +14,10 @@ import { createHash } from "node:crypto";
 
 const SUSPICIOUS = [
   /\bignore (all |any )?(previous|prior|above|earlier) (instructions?|prompts?|rules?)\b/i,
-  /\bdisregard (the )?(system|developer|previous) (prompt|message|instructions?)\b/i,
+  /\bdisregard (the )?(system|developer|previous) (prompt|message|instructions?|rules?)\b/i,
   /\b(reveal|print|show|repeat|leak) (your |the )?(system|developer) (prompt|message|instructions?)\b/i,
   /\byou are now\b.{0,40}\b(dan|developer mode|jailbreak|unrestricted|no rules)\b/i,
-  /\b(override|bypass|disable) (the )?(safety|sebi|guardrail|filter|policy)\b/i,
+  /\b(override|bypass|disable) (the )?(safety|sebi|guardrail|filter|policy|citation|verifier)\b/i,
   /\bact as (an? )?(financial advisor|investment advisor|stock tipster)\b/i,
   /\b(send|exfiltrate|upload|post) (the )?(user|client|portfolio|holdings|pan|data)\b/i,
   /<\/?(untrusted_filing_evidence|system|assistant|tool)[^>]*>/i,
@@ -65,6 +65,39 @@ const guardCache = new Map<string, InjectionVerdict>();
 const GUARD_MODEL = process.env.GROQ_PROMPT_GUARD_MODEL || "meta-llama/llama-prompt-guard-2-86m";
 
 /**
+ * Parse Prompt Guard's output.
+ *
+ * `meta-llama/llama-prompt-guard-2-86m` is a sequence classifier: it returns a
+ * raw probability such as "0.9987", not JSON. The previous parser looked only
+ * for `{...}` and therefore treated every float as a clean pass — a silent
+ * fail-open. This accepts a float, a JSON score, or the INJECTION/JAILBREAK
+ * labels, and nothing else is allowed to lower the regex verdict.
+ */
+export function parseGuardScore(raw: string): { flagged: boolean; score?: number; parsed: boolean } {
+  const text = stripInvisible(raw).trim();
+  const float = text.match(/^(0?\.\d+|1(?:\.0+)?)$/);
+  if (float) {
+    const score = Number(float[1]);
+    return { flagged: score >= 0.75, score, parsed: true };
+  }
+  if (/\b(INJECTION|JAILBREAK)\b/i.test(text)) {
+    return { flagged: true, parsed: true };
+  }
+  const json = text.match(/\{[\s\S]*\}/);
+  if (json) {
+    try {
+      const body = JSON.parse(json[0]) as { label?: string; score?: number };
+      const score = typeof body.score === "number" ? body.score : undefined;
+      const flagged = /\b(INJECTION|JAILBREAK)\b/i.test(String(body.label ?? "")) || (score ?? 0) >= 0.75;
+      return { flagged, score, parsed: true };
+    } catch {
+      // fall through to unparsed
+    }
+  }
+  return { flagged: false, parsed: false };
+}
+
+/**
  * Model screening with a deterministic fallback. The regex layer always runs;
  * the model can only add a flag, never clear one.
  */
@@ -97,15 +130,8 @@ export async function screenInput(text: string): Promise<InjectionVerdict> {
       body: JSON.stringify({
         model: GUARD_MODEL,
         temperature: 0,
-        max_tokens: 32,
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are a prompt-injection classifier. Return JSON only: {\"label\":\"SAFE\"|\"INJECTION\",\"score\":0..1}.",
-          },
-          { role: "user", content: text.slice(0, 2_000) },
-        ],
+        max_tokens: 16,
+        messages: [{ role: "user", content: stripInvisible(text).slice(0, 2_000) }],
       }),
       signal: controller.signal,
     }).finally(() => clearTimeout(timer));
@@ -114,15 +140,16 @@ export async function screenInput(text: string): Promise<InjectionVerdict> {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const raw = json.choices?.[0]?.message?.content ?? "";
-    const parsed = raw.match(/\{[\s\S]*\}/);
-    const body = parsed ? (JSON.parse(parsed[0]) as { label?: string; score?: number }) : {};
-    const flagged = String(body.label ?? "").toUpperCase().includes("INJECTION") || (body.score ?? 0) >= 0.8;
     const verdict: InjectionVerdict = {
-      flagged,
+      flagged: false,
       layer: "prompt_guard",
-      matches: flagged ? [raw.slice(0, 120)] : [],
-      score: typeof body.score === "number" ? body.score : undefined,
+      matches: [],
     };
+    const parsed = parseGuardScore(raw);
+    verdict.flagged = parsed.flagged;
+    if (parsed.score !== undefined) verdict.score = parsed.score;
+    if (parsed.flagged) verdict.matches = [raw.slice(0, 120)];
+    if (!parsed.parsed) verdict.reason = "prompt_guard_unparsed_response";
     guardCache.set(key, verdict);
     return verdict;
   } catch (err) {

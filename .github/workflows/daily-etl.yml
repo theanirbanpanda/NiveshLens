@@ -1,11 +1,16 @@
 name: daily-etl
 
-# Monday–Friday 08:30 and 19:30 IST (03:00 and 14:00 UTC). These are after the
-# exchange bhavcopy cut-off and after the evening filing window.
+# Manual only for now. The crons existed to keep a *deployed* app's prices and
+# filings fresh (08:30 and 19:30 IST, after the bhavcopy cut-off and the evening
+# filing window). Nothing is deployed, and the DATABASE_URL repository secret has
+# never been provisioned, so every scheduled run fails instantly at the secrets
+# gate and emails a failure. Re-add the crons once the app is deployed and the
+# secret exists:
+#
+#   schedule:
+#     - cron: "0 3 * * 1-5"
+#     - cron: "0 14 * * 1-5"
 on:
-  schedule:
-    - cron: "0 3 * * 1-5"
-    - cron: "0 14 * * 1-5"
   workflow_dispatch:
     inputs:
       date:
@@ -22,20 +27,34 @@ permissions:
 jobs:
   etl:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       DHAN_SCRIP_MASTER_URL: ${{ vars.DHAN_SCRIP_MASTER_URL || 'https://images.dhan.co/api-data/api-scrip-master-detailed.csv' }}
       LLAMA_CLOUD_API_KEY: ${{ secrets.LLAMA_CLOUD_API_KEY }}
       R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      R2_BUCKET: ${{ vars.R2_BUCKET }}
-      R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET || vars.R2_BUCKET }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT || vars.R2_ENDPOINT }}
       BSE_ANNOUNCEMENT_API: ${{ vars.BSE_ANNOUNCEMENT_API }}
+      PRICE_RETENTION_DAYS: ${{ vars.PRICE_RETENTION_DAYS || '90' }}
       ETL_STRICT: "0"
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
 
       - uses: actions/setup-python@v5
         with:
@@ -48,30 +67,113 @@ jobs:
 
       - name: Verify required secrets
         run: |
+          missing=0
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::DATABASE_URL secret is required"
-            exit 1
+            missing=1
           fi
-          if [ -z "$R2_ACCOUNT_ID" ]; then
-            echo "::warning::R2 is not configured; filing PDFs stay in the runner cache and are not persisted"
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::GEMINI_API_KEY secret is required for embeddings and extraction"
+            missing=1
           fi
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_KEY" ]; then
+            if [ -z "$R2_ACCOUNT_ID" ]; then
+              echo "::warning::No PDF archive configured (Supabase Storage needs SUPABASE_URL + SUPABASE_SERVICE_KEY; R2 needs R2_*); filing PDFs stay in the runner cache but parsed text still lands in Postgres"
+            fi
+          fi
+          if [ -z "$GROQ_API_KEY" ]; then
+            echo "::warning::GROQ_API_KEY is not set; extraction falls back to Gemini only"
+          fi
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::warning::OPENROUTER_API_KEY is not set; a Gemini 503 leaves extraction with no last-resort model"
+          fi
+          exit "$missing"
+
+      # Idempotent (every statement is `if not exists`). Without this a run on a
+      # fresh Supabase project fails at the first insert with "relation does not
+      # exist" and the rest of the pipeline never starts.
+      - name: Apply database schema
+        id: migrate
+        run: npm run db:migrate
 
       - name: Scrip master
+        id: scrip
+        continue-on-error: true
         working-directory: etl
         run: python sync_scrip_master.py
 
       - name: Bhavcopy, delivery and indices
+        id: bhavcopy
+        continue-on-error: true
         working-directory: etl
         run: python sync_bhavcopy.py ${{ github.event.inputs.date && format('--date {0}', github.event.inputs.date) || '' }}
 
       - name: XBRL fundamentals
+        id: xbrl
+        continue-on-error: true
         working-directory: etl
         run: python sync_xbrl.py --limit 120
 
       - name: Regulation 30/32 filings
+        id: filings
+        continue-on-error: true
         working-directory: etl
         run: python sync_filings.py --days 3
 
-      - name: Summarise
+      # Index the parsed filings the Python step just wrote. Page-preserving
+      # chunks + contextual headers + Gemini embeddings, idempotent on sha256.
+      - name: Ingest filings into retrieval corpus
+        id: ingest
+        continue-on-error: true
+        run: npx tsx scripts/ingest-from-filings.ts --limit 40
+
+      # Backfill any chunk ingested before the contextual header existed.
+      - name: Backfill contextual chunk headers
+        id: backfill
+        continue-on-error: true
+        run: npx tsx scripts/backfill-contextual.ts
+
+      - name: Extract risk graph
+        id: risk
+        continue-on-error: true
+        run: npx tsx scripts/extract-risk-graph.ts
+
+      - name: Extract Regulation 32 utilization
+        id: reg32
+        continue-on-error: true
+        run: npx tsx scripts/extract-reg32.ts
+
+      - name: Extract management promises
+        id: promises
+        continue-on-error: true
+        run: npx tsx scripts/extract-promises.ts
+
+      - name: Precompute stock briefs
+        id: briefs
+        continue-on-error: true
+        run: npx tsx scripts/precompute-briefs.ts
+
+      # A single provider 503 must not stop prices, briefs or the other
+      # extractions from updating — but the run must still end red so a partial
+      # pipeline is never mistaken for a clean one.
+      - name: Pipeline summary
         if: always()
-        run: echo "ETL finished at $(date -u +%FT%TZ)"
+        run: |
+          echo "ETL finished at $(date -u +%FT%TZ)"
+          failed=0
+          check() {
+            printf '%-9s %s\n' "$1" "$2"
+            if [ "$2" = "failure" ]; then failed=1; fi
+          }
+          check migrate  "${{ steps.migrate.outcome }}"
+          check scrip    "${{ steps.scrip.outcome }}"
+          check bhavcopy "${{ steps.bhavcopy.outcome }}"
+          check xbrl     "${{ steps.xbrl.outcome }}"
+          check filings  "${{ steps.filings.outcome }}"
+          check ingest   "${{ steps.ingest.outcome }}"
+          check backfill "${{ steps.backfill.outcome }}"
+          check risk     "${{ steps.risk.outcome }}"
+          check reg32    "${{ steps.reg32.outcome }}"
+          check promises "${{ steps.promises.outcome }}"
+          check briefs   "${{ steps.briefs.outcome }}"
+          exit "$failed"

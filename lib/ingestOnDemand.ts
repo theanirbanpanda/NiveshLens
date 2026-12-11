@@ -260,6 +260,9 @@ export async function ingestOnDemand(tickerRaw: string, opts?: { force?: boolean
 
     const fetched = await fetchCompany(ticker);
     const company = fetched.ticker.name || ticker;
+    // Resolve once: `filing_chunks.isin` is what lets the risk graph, promise
+    // ledger and ISIN-scoped retrieval see an on-demand indexed ticker.
+    const isin = fetched.ticker.isin ?? null;
     const warnings = [...fetched.warnings];
 
     if (!fetched.filing) {
@@ -461,10 +464,15 @@ export async function ingestOnDemand(tickerRaw: string, opts?: { force?: boolean
       for (let i = 0; i < chunks.length; i++) {
         await client.query(
           `insert into filing_chunks
-             (ticker, quarter, page_number, chunk_index, content, embedding, last_accessed_at)
-           values ($1,$2,$3,$4,$5,$6::vector, now())
+             (ticker, quarter, page_number, chunk_index, content, embedding, isin, doc_id,
+              doc_type, fiscal_period, contextual_content, last_accessed_at)
+           values ($1,$2,$3,$4,$5,$6::vector,$7,$8,$9,$10,$11, now())
            on conflict (ticker, quarter, page_number, chunk_index)
-           do update set content = excluded.content, embedding = excluded.embedding, last_accessed_at = now()`,
+           do update set content = excluded.content, embedding = excluded.embedding,
+                         isin = coalesce(excluded.isin, filing_chunks.isin),
+                         doc_id = coalesce(excluded.doc_id, filing_chunks.doc_id),
+                         doc_type = excluded.doc_type, fiscal_period = excluded.fiscal_period,
+                         contextual_content = excluded.contextual_content, last_accessed_at = now()`,
           [
             ticker,
             quarter,
@@ -472,6 +480,11 @@ export async function ingestOnDemand(tickerRaw: string, opts?: { force?: boolean
             chunks[i].chunk_index,
             chunks[i].content,
             toPgVector(vectors[i]),
+            isin,
+            `TRANSCRIPT:${ticker}:${quarter}`,
+            filing.kind,
+            quarter,
+            `[${company} | ${filing.kind} | ${quarter} | Page ${chunks[i].page_number}]\n${chunks[i].content}`,
           ],
         );
       }

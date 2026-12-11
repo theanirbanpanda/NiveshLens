@@ -118,6 +118,26 @@ export interface LLMResult<T> {
   verifierStatus?: string;
 }
 
+/**
+ * Strip account identifiers from provider messages before they are written to
+ * telemetry, JSON artefacts or an API response. Provider errors are the one
+ * place a key fragment or Groq organisation id can leak into a public report.
+ */
+const SECRET_PATTERNS: Array<[RegExp, string]> = [
+  [/\borg_[A-Za-z0-9]+/g, "org_[redacted]"],
+  [/\bAIza[0-9A-Za-z_-]{8,}/g, "AIza[redacted]"],
+  [/\bgsk_[0-9A-Za-z_-]{8,}/g, "gsk_[redacted]"],
+  [/\bsk-[0-9A-Za-z_-]{8,}/g, "sk-[redacted]"],
+  [/\bllx-[0-9A-Za-z_-]{8,}/g, "llx-[redacted]"],
+  [/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[email]"],
+];
+
+export function sanitizeErrorText(message: string): string {
+  let out = message;
+  for (const [re, replacement] of SECRET_PATTERNS) out = out.replace(re, replacement);
+  return out;
+}
+
 export interface DegradedResult {
   degraded: true;
   mode: "cached_deterministic";
@@ -132,7 +152,7 @@ export class AllProvidersFailed extends Error {
   constructor(readonly failures: Array<{ provider: string; model: string; reason: string; latencyMs: number }>) {
     super(
       "All model providers failed validation or were unavailable: " +
-        failures.map((f) => `${f.provider}:${f.reason}`).join(" | "),
+        failures.map((f) => `${f.provider}:${sanitizeErrorText(f.reason)}`).join(" | "),
     );
     this.name = "AllProvidersFailed";
   }
@@ -253,12 +273,40 @@ export function toGeminiSchema(schema: z.ZodTypeAny): Record<string, unknown> {
       return { type: "array", items: toGeminiSchema(def.type as z.ZodTypeAny) };
     case "ZodString":
       return { type: "string" };
-    case "ZodNumber":
-      return { type: "number" };
+    case "ZodNumber": {
+      // Gemini rejects `number` without a format only for enums; carry the
+      // integer constraint so a severity of 1..3 is not answered as "high".
+      const out: Record<string, unknown> = { type: "number" };
+      const checks = (def.checks as Array<{ kind: string; value?: number }> | undefined) ?? [];
+      const min = checks.find((c) => c.kind === "min");
+      const max = checks.find((c) => c.kind === "max");
+      if (typeof min?.value === "number") out.minimum = min.value;
+      if (typeof max?.value === "number") out.maximum = max.value;
+      return out;
+    }
     case "ZodBoolean":
       return { type: "boolean" };
     case "ZodEnum":
       return { type: "string", enum: def.values as string[] };
+    case "ZodLiteral": {
+      const value = def.value;
+      return typeof value === "number"
+        ? { type: "number", enum: [value] }
+        : { type: "string", enum: [String(value)] };
+    }
+    case "ZodUnion": {
+      const options = def.options as z.ZodTypeAny[];
+      const literals = options
+        .map((o) => (o._def as { typeName: string; value?: unknown }))
+        .filter((d) => d.typeName === "ZodLiteral");
+      if (literals.length === options.length) {
+        const values = literals.map((d) => d.value);
+        return values.every((v) => typeof v === "number")
+          ? { type: "number", enum: values }
+          : { type: "string", enum: values.map((v) => String(v)) };
+      }
+      return { type: "string" };
+    }
     case "ZodOptional":
     case "ZodNullable":
     case "ZodDefault":
@@ -392,6 +440,12 @@ async function callOpenAiCompatible(
         : undefined,
   });
 
+  // Groq's JSON mode rejects a request whose prompt never says "JSON". The
+  // schemas already ask for JSON in most prompts; make it explicit otherwise.
+  const jsonPrompt = /\bjson\b/i.test(`${systemPrompt}\n${userPrompt}`)
+    ? systemPrompt
+    : `${systemPrompt}\nReturn a single JSON object only.`;
+
   // OpenRouter gets exactly one attempt: the free tier has a 50 requests/day
   // cap, so a retry storm is worse than an honest degradation.
   const attempts = provider === "groq" ? 2 : 1;
@@ -405,7 +459,7 @@ async function callOpenAiCompatible(
         ...(provider === "groq" ? { response_format: { type: "json_object" as const } } : {}),
         messages: [
           // Static system prompt first: Groq's prompt cache keys on the prefix.
-          { role: "system", content: systemPrompt },
+          { role: "system", content: jsonPrompt },
           { role: "user", content: userPrompt },
         ],
       });
@@ -416,9 +470,31 @@ async function callOpenAiCompatible(
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      // Groq returns 400 json_validate_failed when its constrained decoder
+      // cannot satisfy the schema. Retry once without response_format and let
+      // extractJson + Zod judge the raw completion.
+      if (
+        provider === "groq" &&
+        /\b400\b|json_validate_failed|Failed to validate JSON/i.test(message)
+      ) {
+        const completion = await client.chat.completions.create({
+          model: hop.model,
+          temperature: 0,
+          max_tokens: maxTokens(opts),
+          messages: [
+            { role: "system", content: jsonPrompt },
+            { role: "user", content: userPrompt },
+          ],
+        });
+        return {
+          text: completion.choices[0]?.message?.content ?? "",
+          tokensIn: completion.usage?.prompt_tokens ?? 0,
+          tokensOut: completion.usage?.completion_tokens ?? 0,
+        };
+      }
       if (attempt === 0 && /\b429\b/.test(message)) {
         const hint = message.match(/try again in ([\d.]+)\s*s/i)?.[1];
-        await sleep(Math.min(Number(hint ?? 8) * 1000 + 500, 20_000));
+        await sleep(Math.min(Number(hint ?? 8) * 1000 + 500, 70_000));
         continue;
       }
       throw err;
@@ -514,20 +590,21 @@ async function runHop<T>(
 ): Promise<LLMResult<T> | null> {
   const started = Date.now();
   const scrubbed = scrubFor(hop.provider, systemPrompt, userPrompt);
+  const callOnce = (prompt: string): Promise<HopOutput> =>
+    hop.provider === "gemini"
+      ? callGemini(scrubbed.systemPrompt, prompt, schema, opts)
+      : hop.provider === "cloudflare"
+        ? callCloudflare(scrubbed.systemPrompt, prompt, opts)
+        : callOpenAiCompatible(hop.provider, scrubbed.systemPrompt, prompt, opts);
   try {
-    const raw =
-      hop.provider === "gemini"
-        ? await callGemini(scrubbed.systemPrompt, scrubbed.userPrompt, schema, opts)
-        : hop.provider === "cloudflare"
-          ? await callCloudflare(scrubbed.systemPrompt, scrubbed.userPrompt, opts)
-          : await callOpenAiCompatible(hop.provider, scrubbed.systemPrompt, scrubbed.userPrompt, opts);
-    const latencyMs = Date.now() - started;
+    let raw = await callOnce(scrubbed.userPrompt);
+    let latencyMs = Date.now() - started;
 
     let parsedJson: unknown;
     try {
       parsedJson = extractJson(raw.text);
     } catch (err) {
-      const reason = err instanceof Error ? err.message : "no JSON";
+      const reason = sanitizeErrorText(err instanceof Error ? err.message : "no JSON");
       failures.push({ provider: hop.provider, model: hop.model, reason, latencyMs });
       recordTelemetry({
         route: opts.telemetryRoute,
@@ -542,9 +619,58 @@ async function runHop<T>(
       return null;
     }
 
-    const parsed = schema.safeParse(parsedJson);
+    let parsed = schema.safeParse(parsedJson);
+    let repaired = false;
+    // A provider sometimes emits a structurally valid answer with one weak
+    // field (most often a quote under the 40-character floor). Dropping the
+    // whole answer makes the user pay a fallback hop for a fixable slip, so
+    // give the primary hop exactly one corrective retry. The feedback names
+    // the failing field and re-states the no-invention rule; nothing is
+    // accepted unless it passes the same schema afterwards.
+    if (!parsed.success && hopIndex === 1) {
+      const first = parsed.error.issues[0];
+      const where = first?.path?.length ? `${first.path.join(".")}: ` : "";
+      let offending: unknown = parsedJson;
+      for (const key of first?.path ?? []) {
+        offending = (offending as Record<string | number, unknown> | null)?.[key as string | number];
+      }
+      const received = JSON.stringify(offending)?.slice(0, 140) ?? "undefined";
+      const feedback =
+        `${scrubbed.userPrompt}\n\n` +
+        `VALIDATION FEEDBACK: your previous JSON failed this check — ${where}${first?.message ?? "invalid"}. ` +
+        `The received value was ${received}. ` +
+        `Re-emit the complete JSON object with that field fixed. A quote must be a contiguous verbatim substring copied from one ` +
+        `excerpt: if it is too short, extend it with the adjacent words from that same excerpt without changing any word, and keep it ` +
+        `at least 40 characters (12-39 is allowed only for a short slide/table label that carries the number). ` +
+        `Never pad, paraphrase or add an unsupported fact to satisfy the length.`;
+      try {
+        const second = await callOnce(feedback);
+        const secondJson = extractJson(second.text);
+        const secondParsed = schema.safeParse(secondJson);
+        if (secondParsed.success) {
+          raw = second;
+          parsed = secondParsed;
+          repaired = true;
+          latencyMs = Date.now() - started;
+        }
+      } catch {
+        // Keep the original failure; the next hop still gets its turn.
+      }
+    }
+
     if (!parsed.success) {
-      const reason = `schema: ${parsed.error.issues[0]?.message ?? "invalid"}`;
+      const first = parsed.error.issues[0];
+      const where = first?.path?.length ? `${first.path.join(".")}: ` : "";
+      const reason = sanitizeErrorText(`schema: ${where}${first?.message ?? "invalid"}`);
+      if (process.env.DEBUG_SCHEMA) {
+        let offending: unknown = parsedJson;
+        for (const key of first?.path ?? []) {
+          offending = (offending as Record<string | number, unknown> | null)?.[key as string | number];
+        }
+        console.error(
+          `[llm:${hop.provider}] ${reason} · got=${JSON.stringify(offending)?.slice(0, 180) ?? "undefined"}`,
+        );
+      }
       failures.push({ provider: hop.provider, model: hop.model, reason, latencyMs });
       recordTelemetry({
         route: opts.telemetryRoute,
@@ -568,7 +694,9 @@ async function runHop<T>(
       tokensIn: raw.tokensIn,
       tokensOut: raw.tokensOut,
       fallbackHop: hopIndex,
-      detail: { outcome: "ok", tier: hop.tier, privacy: hop.privacy, pii: scrubbed.counts },
+      detail: repaired
+        ? { outcome: "ok", tier: hop.tier, privacy: hop.privacy, pii: scrubbed.counts, repaired: true }
+        : { outcome: "ok", tier: hop.tier, privacy: hop.privacy, pii: scrubbed.counts },
     });
     return {
       data: parsed.data,
@@ -585,7 +713,7 @@ async function runHop<T>(
     };
   } catch (err) {
     const latencyMs = Date.now() - started;
-    const message = err instanceof Error ? err.message : String(err);
+    const message = sanitizeErrorText(err instanceof Error ? err.message : String(err));
     const reason = /timeout|abort|timed out/i.test(message)
       ? `timeout (>${timeoutMs()}ms)`
       : message.slice(0, 200);
@@ -603,6 +731,22 @@ async function runHop<T>(
     });
     return null;
   }
+}
+
+/**
+ * Structured JSON completion through the privacy-aware chain.
+ *
+ * A named alias for `routeLLM` at call sites that care about the contract
+ * (schema-validated JSON, privacy route, honest degradation) rather than the
+ * routing internals. `opts.route="personal"` skips Gemini entirely.
+ */
+export async function generateStructured<T>(
+  systemPrompt: string,
+  userPrompt: string,
+  schema: z.ZodType<T>,
+  opts: LLMCallOptions = {},
+): Promise<LLMResult<T> | DegradedResult> {
+  return routeLLM(systemPrompt, userPrompt, schema, opts);
 }
 
 /**

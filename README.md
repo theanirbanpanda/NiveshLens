@@ -10,7 +10,12 @@ AI portfolio risk checkup and citation-backed earnings radar for Indian retail i
 2. **Concentration and stress** — sector weights, HHI band, single-stock/sector flags, and a 15% sector-drop stress test.
 3. **Earnings radar** — for tickers whose NSE earnings-call transcript is indexed, two agents (Growth and Risk) run in parallel over page-bounded chunks in Supabase pgvector. Every displayed bullet carries a verbatim quote and the page it came from.
 4. **Grounded Ask Box** — per-stock factual questions. An answer without a verified quote is withheld.
-5. **Public eval report** — `/evals` renders the artefact written by `npm run eval`: citation accuracy, hallucination avoidance, SEBI refusal rate, latency and marginal cost.
+5. **Contagion X-ray** — zero-LLM true-economic exposure, five macro shocks, and deterministic ETF bypass (gold/silver → bullion, index ETFs → Nifty beta).
+6. **IPO accountability** — SEBI Reg-32 Annex A utilisation reconciled to ±0.5%, plus exchange-notice lock-in tranches and ADV-based overhang.
+7. **Promise vs delivery** — hard commitments and soft aspirations kept separate; a promise is never marked missed without a later filing.
+8. **FY26–27 tax math** — STCG 20.8%, LTCG 12.5% above ₹1.25L, STT-netted harvesting, ETF treatment, no advice.
+9. **Demo mode** — one click loads a clean `DEMO-USER` showcase portfolio (no real client id, PAN or file) priced from stored bhavcopy closes.
+10. **Public eval report** — `/evals` renders the artefact written by `npm run eval` and the 50-case `npm run eval:observatory`: kill criteria, retrieval/model ablations, a 30-probe red team and a ₹/MAU calculator.
 
 ## Non-negotiables encoded in the code
 
@@ -41,20 +46,39 @@ Required environment variables: `DATABASE_URL`, `LLAMA_CLOUD_API_KEY`, `GEMINI_A
 | `npm run dev` | Local app |
 | `npm run build` | Production build |
 | `npm run ingest` | Parse `data/pdfs/*.pdf` with LlamaParse, chunk per page, embed, upsert into pgvector. Idempotent by content checksum; parse output is cached in `.eval-cache/`. |
-| `npm run verify:phase1` | Parses `./holdings-MMV507 (1).xlsx` (16 holdings, zero NaNs), prints the risk summary, live-verifies the 768-dim embedding and runs a real pgvector query. |
-| `npm run eval` | Runs the 25-case dataset (`evals/dataset.json`) and writes `evals/results.json` (served by `/evals`). |
+| `npm run verify:phase1` | Parses `$LOCAL_HOLDINGS_FILE` (falling back to `./public/sample-zerodha.xlsx`), asserts zero NaNs, prints the risk summary, live-verifies the 768-dim embedding and runs a real pgvector query. |
+| `npm run eval` | Runs the 27-case dataset (`evals/dataset.json`) and writes `evals/results.json` (served by `/evals`). |
+| `npm run eval:observatory` | Runs the 50-case gate (`evals/golden-50.json`), 3-arm retrieval and provider-isolated model ablations, the 30-probe red team (`evals/redteam-30.json`), kill criteria and the MAU calculator; writes `data/evals-latest.json` and appends `eval_snapshots`. |
+| `npm run test:features` | Deterministic Prompt 2 gate: contagion shock arithmetic, ETF bypass, quote drop, Reg-32 ±0.5%, T+3 estimate, overhang, promise classification, absence detection and FY26–27 tax math. |
+| `npm run test:hardening` | Prompt 1 hardening gate (indexes, verification, SEBI/IPI, latency). |
 | `npm run check:parser` | Parses the local fixture and prints the deterministic risk report. |
+| `npx tsx scripts/ingest-from-filings.ts` | Index freshly-synced Reg-30/32 filings: page-preserving chunks, contextual header, Gemini `gemini-embedding-001` (768-d) embeddings, idempotent by PDF `sha256`. |
+| `npx tsx scripts/backfill-contextual.ts` | Backfill the deterministic company / doc-type / quarter / page header into `filing_chunks.contextual_content`. |
+| `npx tsx scripts/ingest-watchlist.ts --symbols=A,B` | Run the on-demand discovery pipeline for a watchlist and print real coverage; unavailable symbols are reported, never fabricated. |
+
+
+The `daily-etl` GitHub Actions workflow (manual dispatch until the app is deployed) runs the Python filing/price sync, then `ingest-from-filings` → `backfill-contextual` → risk graph → Reg-32 → promises → brief precompute on Node 20.
+
+Filing PDFs are archived to **Supabase Storage** (`SUPABASE_URL` + `SUPABASE_SERVICE_KEY`, private `filings` bucket, created on first use). That needs no payment card and no extra account. The free plan includes 1 GB, so the ETL enforces two caps and skips storage instead of silently exceeding the quota: `ARCHIVE_FILE_MAX_MB` (default 10, per PDF) and `ARCHIVE_MAX_MB` (default 700, total). A skipped PDF still keeps its parsed text, page map and official BSE URL. Set `ARCHIVE_PDFS=0` to disable PDF archiving entirely. Cloudflare R2 (10 GB free, card required) is still supported as a fallback when `R2_*` is present.
+
+Daily prices apply `PRICE_RETENTION_DAYS` (default 90; `0` keeps everything). The free Postgres plan is 500 MB and the app only reads the latest close plus the last 20 sessions, so unbounded history would exhaust the database long before the PDF archive matters. The prune count is printed on every run.
 
 ## API
 
 - `POST /api/analyze-portfolio` — multipart `file` (`.xlsx`) → holdings + risk report + index coverage.
 - `POST /api/stock-brief` — `{ ticker }` → verified Growth/Risk bullets, dropped-quote counts.
 - `POST /api/ask` — `{ ticker, question }` → grounded answer + verified citations.
+- `POST /api/ask-portfolio` — `{ question, holdings }` → cross-holding answer with an amber `Unverified` badge when the post-generation verifier flags a claim.
+- `POST /api/contagion` — `{ holdings }` → true-economic clusters and five deterministic shocks.
+- `POST /api/ipo-accountability` — `{ holdings }` → Reg-32 utilisation reconciliation and lock-in overhang.
+- `POST /api/promise-ledger` — `{ holdings }` → promise status by company, with source pages.
+- `GET /api/demo-portfolio` — anonymised `DEMO-USER` showcase portfolio.
 - `GET /api/evals` — serves `evals/results.json`.
+- `GET /api/observatory` — serves `data/evals-latest.json` (404 until the observatory has run).
 
 ## Corpus
 
-The demo corpus contains Q2 FY27 NSE earnings-call transcripts for ASIANPAINT, ATHERENERG, PINELABS, TCS and HDFCBANK, downloaded from NSE/Screener sources into `data/pdfs/`. The manifest in `scripts/corpus-manifest.json` records each source URL; `supabase/schema.sql` creates `filing_chunks` and the ticker-restricted `match_filing_chunks` RPC. Holdings without an indexed transcript are badged in the UI and generate no brief — never a hallucinated one. ETFs are excluded from sector maths and badged as having no earnings call.
+The demo corpus contains one quarter of NSE earnings-call transcripts or investor decks for ten tickers — ASIANPAINT, ATHERENERG, PINELABS, TCS, HDFCBANK, INFY, ITC, RELIANCE, TRENT and KPITTECH — downloaded from NSE/Screener sources into `data/pdfs/`. The manifest in `scripts/corpus-manifest.json` records each source URL; `supabase/schema.sql` creates `filing_chunks` and the ticker-restricted `match_filing_chunks` RPC. Holdings without an indexed transcript are badged in the UI and generate no brief — never a hallucinated one. ETFs are excluded from sector maths and badged as having no earnings call; gold/silver ETFs still receive a deterministic bullion edge in the contagion engine.
 
 ## Disclaimer
 

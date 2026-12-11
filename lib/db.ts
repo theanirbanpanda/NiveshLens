@@ -9,13 +9,20 @@ const globalForPg = globalThis as unknown as { __nlPool?: Pool };
 
 export function pool(): Pool {
   if (!globalForPg.__nlPool) {
-    globalForPg.__nlPool = new Pool({
+    const created = new Pool({
       connectionString: requireEnv("DATABASE_URL"),
       max: 4,
       idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 15_000,
       ssl: { rejectUnauthorized: false },
     });
+    // An idle client can be dropped by the pooler (TLS reset). Without a
+    // listener Node treats it as an unhandled 'error' event and exits the
+    // process; the next query simply gets a fresh client.
+    created.on("error", (err) => {
+      console.error(`[db] idle client error: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    globalForPg.__nlPool = created;
   }
   return globalForPg.__nlPool;
 }
@@ -34,17 +41,38 @@ export function isDatabaseUnavailable(err: unknown): boolean {
   return err instanceof DatabaseUnavailableError;
 }
 
+/**
+ * A pooled Supabase connection can be dropped by the pooler or by a laptop's
+ * network stack (`EADDRNOTAVAIL`, `ECONNRESET`, `Connection terminated`). That
+ * is a transport failure, not a bad query: retry once on a fresh client so one
+ * hiccup cannot fail an entire eval case or ETL step.
+ */
+const TRANSIENT_DB =
+  /EADDRNOTAVAIL|ECONNRESET|ETIMEDOUT|EPIPE|ECONNREFUSED|Connection terminated|connection error|57P01|08006|08003/i;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export async function query<T>(
   text: string,
   values: unknown[] = [],
 ): Promise<T[]> {
-  try {
-    const res = await pool().query(text, values);
-    return res.rows as T[];
-  } catch (err) {
-    // Do not let a network/Postgres failure masquerade as an empty result.
-    throw new DatabaseUnavailableError(err);
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await pool().query(text, values);
+      return res.rows as T[];
+    } catch (err) {
+      lastErr = err;
+      const message = err instanceof Error ? err.message : String(err);
+      if (attempt === 0 && TRANSIENT_DB.test(message)) {
+        await sleep(600);
+        continue;
+      }
+      break;
+    }
   }
+  // Do not let a network/Postgres failure masquerade as an empty result.
+  throw new DatabaseUnavailableError(lastErr);
 }
 
 /** Fail-fast connectivity probe used before long jobs such as the eval. */

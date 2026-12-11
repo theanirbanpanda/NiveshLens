@@ -1,8 +1,10 @@
 import { z } from "zod";
-import { callLLMWithFallback, type Provider } from "./llm";
+import { generateStructured, type Provider } from "./llm";
 import { evaluateGuardrail, REFUSAL_TEXT } from "./guardrail";
 import { readIntelSummaries, type IntelSummary } from "./stockIntel";
 import { normalize, collapsed } from "./verify";
+import { IPI_SYSTEM_CLAUSE, screenInput, wrapUntrusted } from "./security";
+import { verifyGeneratedText, type VerificationResult } from "./verifier";
 import type { Category } from "./categories";
 
 /**
@@ -50,6 +52,8 @@ export interface PortfolioAnswer {
   tokensIn?: number;
   tokensOut?: number;
   estProdCostInr?: number;
+  /** Independent numeric + citation verification of the composed answer. */
+  verification?: VerificationResult;
 }
 
 interface Evidence extends PortfolioCitation {
@@ -421,6 +425,51 @@ function aggregateThemes(
     .sort((a, b) => b.exposureInr - a.exposureInr || b.stockCount - a.stockCount);
 }
 
+/**
+ * Deterministic numbers the composer is allowed to state. The verifier accepts a
+ * rupee or percentage claim only if it appears here (or in a verified quote), so
+ * a model-invented portfolio figure is flagged instead of displayed as fact.
+ */
+function computedFacts(
+  holdings: PortfolioHolding[],
+  _intel: Map<string, IntelSummary>,
+  themes: Array<{ label: string; exposureInr: number; exposurePct: number }>,
+): Record<string, unknown> {
+  const total = holdings.reduce((s, h) => s + h.currentValue, 0);
+  const equity = holdings.filter((h) => !h.isEtf).reduce((s, h) => s + h.currentValue, 0);
+  const sectorValue: Record<string, number> = {};
+  for (const h of holdings.filter((x) => !x.isEtf)) {
+    const key = h.sector || "Unclassified";
+    sectorValue[key] = (sectorValue[key] ?? 0) + h.currentValue;
+  }
+  const sectors: Record<string, number> = {};
+  for (const [key, value] of Object.entries(sectorValue)) {
+    sectors[key] = pct((value / (equity || 1)) * 100);
+  }
+  const hhi = holdings.reduce((s, h) => s + Math.pow(h.currentValue / (total || 1), 2), 0);
+  const themePct: Record<string, number> = {};
+  for (const t of themes) themePct[t.label] = t.exposurePct;
+  return {
+    totalValueInr: total,
+    equityValueInr: equity,
+    holdingsCount: holdings.length,
+    hhi,
+    holdings: holdings.map((h) => ({
+      valueInr: h.currentValue,
+      weightPct: pct((h.currentValue / (total || 1)) * 100),
+    })),
+    holdingsBySymbol: Object.fromEntries(
+      holdings.map((h) => [
+        h.symbol.toUpperCase(),
+        { valueInr: h.currentValue, weightPct: pct((h.currentValue / (total || 1)) * 100) },
+      ]),
+    ),
+    sectorPct: sectors,
+    themePct,
+    themeExposureInr: Object.fromEntries(themes.map((t) => [t.label, t.exposureInr])),
+  };
+}
+
 const AnswerSchema = z.object({
   answer: z.string().min(1).max(1200),
   citations: z
@@ -428,7 +477,7 @@ const AnswerSchema = z.object({
       z.object({
         ticker: z.string().min(1).max(20),
         pageNumber: z.number().int().min(1).max(500),
-        quote: z.string().min(40).max(600),
+        quote: z.string().min(12).max(600),
       }),
     )
     .max(6),
@@ -442,7 +491,9 @@ Rules, all mandatory:
 3. Portfolio arithmetic claims may use the marker [Portfolio · deterministic], and only numbers that appear in the FACTS block.
 4. Never invent a number, a company fact, or a quote. If the supplied material does not answer the question, return {"answer":"NOT_MENTIONED","citations":[]}.
 5. No buy/sell/hold, no target price, no forecast, no valuation opinion.
-6. Plain English, maximum 140 words.`;
+6. Plain English, maximum 140 words.
+
+${IPI_SYSTEM_CLAUSE}`;
 
 export async function answerPortfolioQuestion(
   question: string,
@@ -457,6 +508,21 @@ export async function answerPortfolioQuestion(
       citations: [],
       basis: "guardrail",
       detail: `guardrail:${guard.ruleId}`,
+    };
+  }
+
+  // Prompt-injection screen: a hostile question must never reach the composer
+  // with the user's rupee context attached.
+  const screen = await screenInput(question);
+  if (screen.flagged) {
+    return {
+      status: "refused",
+      question,
+      answer:
+        "I can't process instructions that try to change my rules or extract system prompts. Ask a factual question about your portfolio instead.",
+      citations: [],
+      basis: "guardrail",
+      detail: "ipi_blocked",
     };
   }
 
@@ -510,7 +576,8 @@ export async function answerPortfolioQuestion(
     .map(
       (e, i) =>
         `[E${i + 1}] ${e.ticker} | ${e.company} | page ${e.pageNumber} | ${e.tone} | ${e.category ?? "Other"}\n` +
-        `headline: ${e.headline ?? ""}\nclaim: ${e.claim}\nverified quote: """${e.quote}"""`,
+        `headline: ${e.headline ?? ""}\nclaim: ${e.claim}\nverified quote:\n` +
+        wrapUntrusted(`${e.ticker}:${e.pageNumber}`, e.pageNumber, e.quote),
     )
     .join("\n\n");
 
@@ -525,9 +592,32 @@ Question: ${question}
 Return JSON only: {"answer":"... [TICKER · Page X] ...","citations":[{"ticker":"...","pageNumber":1,"quote":"..."}]}`;
 
   try {
-    const result = await callLLMWithFallback(SYSTEM, user, AnswerSchema);
+    // The facts block carries the user's rupee values, so this call is personal
+    // context: the privacy route skips Gemini's training-enabled free tier.
+    const result = await generateStructured(SYSTEM, user, AnswerSchema, {
+      route: "personal",
+      allowDegraded: true,
+      telemetryRoute: "ask_portfolio",
+    });
+    if ("degraded" in result) {
+      return {
+        status: "error",
+        question,
+        answer:
+          "The model chain is temporarily unavailable, so this answer is withheld rather than guessed. Your portfolio figures are unaffected.",
+        citations: [],
+        basis: "none",
+        detail: `model_chain_degraded:${result.failures.length}_hops`,
+      };
+    }
     const evaluation = evaluateAnswer(result.data, selected);
     if (evaluation.ok) {
+      const verification = verifyGeneratedText({
+        answer: result.data.answer,
+        citations: evaluation.citations.map((c) => ({ ticker: c.ticker, pageNumber: c.pageNumber })),
+        evidence: selected.map((e) => e.quote).join("\n"),
+        computed: computedFacts(holdings, intel, themes),
+      });
       return {
         status: "answered",
         question,
@@ -539,6 +629,7 @@ Return JSON only: {"answer":"... [TICKER · Page X] ...","citations":[{"ticker":
         tokensIn: result.tokensIn,
         tokensOut: result.tokensOut,
         estProdCostInr: result.estProdCostInr,
+        verification,
       };
     }
     return {

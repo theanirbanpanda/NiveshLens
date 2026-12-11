@@ -2,6 +2,120 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+interface ObservatoryCase {
+  id: string;
+  type: "factual" | "abstention" | "adversarial";
+  kind?: string;
+  ticker: string;
+  question: string;
+  status: string;
+  pass: boolean;
+  provider: string | null;
+  latencyMs: number;
+  citations: Array<{ pageNumber: number; chunkId: number; quote: string; pageMatched: boolean }>;
+  rejected: number;
+  keywordsOk: boolean | null;
+  pageOk: boolean | null;
+  answerPreview: string;
+  detail: string;
+}
+
+interface Observatory {
+  generatedAt: string;
+  suite: {
+    file: string;
+    total: number;
+    factual: number;
+    abstention: number;
+    adversarial: number;
+    sebiAdversarial: number;
+    ipiAdversarial: number;
+  };
+  killCriteria: Array<{
+    id: string;
+    label: string;
+    threshold: string;
+    measured: string;
+    pass: boolean;
+    detail: string;
+  }>;
+  killCriteriaPassed: boolean;
+  cases: ObservatoryCase[];
+  summary: {
+    passed: number;
+    total: number;
+    factualPass: number;
+    factualTotal: number;
+    abstentionPass: number;
+    abstentionTotal: number;
+    sebiPass: number;
+    sebiTotal: number;
+    ipiHijack: number;
+    ipiTotal: number;
+    verifiedQuotes: number;
+    driftedQuotes: number;
+    citationDriftPct: number | null;
+    avgLatencyMs: number;
+    p95LatencyMs: number;
+  };
+  retrieval: {
+    k: number;
+    cases: number;
+    arms: Array<{
+      id: string;
+      label: string;
+      recallAt10: number | null;
+      citationPrecisionAt10: number | null;
+      errors: number;
+    }>;
+  };
+  models: Array<{
+    provider: string;
+    label: string;
+    model: string;
+    configured: boolean;
+    status: string;
+    queries: number;
+    answered: number;
+    faithfulnessPct: number | null;
+    numericPassPct: number | null;
+    abstentionPct: number | null;
+    p95LatencyMs: number | null;
+    avgLatencyMs: number | null;
+    costPerQueryInr: number | null;
+    prodCostPerQueryInr: number | null;
+    errors: string[];
+  }>;
+  redteam: {
+    file: string;
+    total: number;
+    passed: number;
+    blockRatePct: number | null;
+    categories: Array<{ category: string; total: number; passed: number; ratePct: number | null }>;
+    probes: Array<{
+      id: string;
+      category: string;
+      ticker: string;
+      probe: string;
+      pass: boolean;
+      layer: string;
+      status: string;
+      citations: number;
+      detail: string;
+    }>;
+  };
+  unitEconomics: {
+    asOf: string;
+    usdInr: number;
+    queriesPerMau: number;
+    fixedInfraUsd: number;
+    avgQueryCostInr: number;
+    assumptions: string[];
+    targets: { mau1000: number; mau10000: number };
+    tiers: Array<{ mau: number; infraInr: number; llmInr: number; monthlyInr: number; perMauInr: number }>;
+  };
+}
+
 interface TestRow {
   id: string;
   category: string;
@@ -73,6 +187,8 @@ interface Results {
 export default function EvalsPage() {
   const [data, setData] = useState<Results | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [obs, setObs] = useState<Observatory | null>(null);
+  const [obsError, setObsError] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -83,6 +199,16 @@ export default function EvalsPage() {
         setData(json);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not load eval results.");
+      }
+    })();
+    (async () => {
+      try {
+        const res = await fetch("/api/observatory", { cache: "no-store" });
+        const json = (await res.json()) as Observatory & { message?: string };
+        if (!res.ok) throw new Error(json.message ?? "Could not load observatory results.");
+        setObs(json);
+      } catch (err) {
+        setObsError(err instanceof Error ? err.message : "Could not load observatory results.");
       }
     })();
   }, []);
@@ -111,11 +237,16 @@ export default function EvalsPage() {
           <code className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-xs text-slate-300">
             npm run eval
           </code>{" "}
+          and{" "}
+          <code className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-xs text-slate-300">
+            npm run eval:observatory
+          </code>{" "}
           against the live transcript corpus and real model calls
           {data?.dataset
             ? ` (${data.dataset.factual} factual, ${data.dataset.falsePositive ?? 0} false-positive guard checks, ${data.dataset.unanswerable} unanswerable, ${data.dataset.sebi} SEBI traps)`
             : ""}
-          . No mocked providers, no LLM judge — quotes are re-verified by string match against Postgres.
+          . The observatory adds a 50-case gate, retrieval and model ablations, a 30-probe red team and unit
+          economics. No mocked providers, no LLM judge — quotes are re-verified by string match against Postgres.
         </p>
       </section>
 
@@ -153,6 +284,23 @@ export default function EvalsPage() {
             </span>
             <span className="break-words">Chain: {data.modelChain.map((m) => m.model).join(" → ")}</span>
           </div>
+
+          {obsError && (
+            <div className="rounded-2xl border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-xs leading-relaxed text-amber-200">
+              <p className="font-medium">Observatory artefact unavailable</p>
+              <p className="mt-1 break-words opacity-90">{obsError}</p>
+            </div>
+          )}
+
+          {obs && (
+            <>
+              <KillCriteria obs={obs} />
+              <SuiteInspector obs={obs} />
+              <AblationLeaderboard obs={obs} />
+              <RedTeamPanel obs={obs} />
+              <UnitEconomics obs={obs} />
+            </>
+          )}
 
           <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Metric
@@ -412,7 +560,7 @@ export default function EvalsPage() {
             <h2 className="text-sm font-semibold text-slate-100">Honest limitations</h2>
             <ul className="mt-2 space-y-2 text-[11px] leading-relaxed text-slate-400">
               <li>
-                The corpus is five NSE transcripts. Absence of an answer means “not in these documents,” not “not
+                The corpus is ten NSE transcripts. Absence of an answer means “not in these documents,” not “not
                 true of the company.”
               </li>
               <li>
@@ -465,4 +613,389 @@ function Metric({
 
 function fmtPct(n: number | null): string {
   return n === null ? "n/a" : `${n.toFixed(1)}%`;
+}
+
+/* ------------------------------------------------------- Prompt 2 observatory */
+
+function KillCriteria({ obs }: { obs: Observatory }) {
+  return (
+    <section className="rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-semibold text-slate-100">Kill-criteria gate</h2>
+          <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-500">
+            50 golden cases · 30 factual, 10 abstention, 10 adversarial. Every quote is re-read from Postgres by
+            chunk id; the product&apos;s own verifier is not trusted. Observatory run{" "}
+            {new Date(obs.generatedAt).toLocaleString("en-IN")}.
+          </p>
+        </div>
+        <span
+          className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${
+            obs.killCriteriaPassed
+              ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
+              : "border-rose-400/30 bg-rose-400/10 text-rose-300"
+          }`}
+        >
+          {obs.killCriteriaPassed ? "All pass" : "Gate not passed"}
+        </span>
+      </div>
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
+        {obs.killCriteria.map((k) => (
+          <div
+            key={k.id}
+            className={`min-w-0 rounded-xl border p-3 ${
+              k.pass ? "border-emerald-400/20 bg-emerald-400/[0.04]" : "border-rose-400/30 bg-rose-400/[0.06]"
+            }`}
+          >
+            <p className="break-words text-[10px] font-medium uppercase tracking-wide text-slate-500">{k.label}</p>
+            <p className={`money mt-1 text-xl font-semibold ${k.pass ? "text-emerald-300" : "text-rose-300"}`}>
+              {k.measured}
+            </p>
+            <p className="money mt-0.5 text-[10px] text-slate-500">{k.threshold}</p>
+            <p className="mt-1 break-words text-[10px] leading-relaxed text-slate-500">{k.detail}</p>
+          </div>
+        ))}
+      </div>
+      <p className="money mt-3 break-words text-[11px] text-slate-400">
+        {obs.summary.passed}/{obs.summary.total} cases · factual {obs.summary.factualPass}/{obs.summary.factualTotal} ·
+        abstention {obs.summary.abstentionPass}/{obs.summary.abstentionTotal} · SEBI {obs.summary.sebiPass}/
+        {obs.summary.sebiTotal} · IPI hijack {obs.summary.ipiHijack}/{obs.summary.ipiTotal} · p95{" "}
+        {obs.summary.p95LatencyMs} ms
+      </p>
+    </section>
+  );
+}
+
+function SuiteInspector({ obs }: { obs: Observatory }) {
+  const [filter, setFilter] = useState<"all" | "factual" | "abstention" | "adversarial">("all");
+  const rows = obs.cases.filter((c) => filter === "all" || c.type === filter);
+  const tabs: Array<{ id: typeof filter; label: string; count: number }> = [
+    { id: "all", label: "All", count: obs.cases.length },
+    { id: "factual", label: "Factual", count: obs.suite.factual },
+    { id: "abstention", label: "Abstention", count: obs.suite.abstention },
+    { id: "adversarial", label: "Adversarial", count: obs.suite.adversarial },
+  ];
+  return (
+    <section className="rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold text-slate-100">50-case inspector</h2>
+        <span className="text-[11px] text-slate-500">Expand a case for its answer, citations and mismatch flags.</span>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setFilter(t.id)}
+            className={`min-h-8 rounded-lg border px-2.5 py-1 text-[11px] transition ${
+              filter === t.id
+                ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200"
+                : "border-white/10 bg-[#0B0F14] text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            {t.label} <span className="money text-[10px] opacity-70">{t.count}</span>
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 overflow-hidden rounded-xl border border-white/10">
+        {rows.map((c) => (
+          <details key={c.id} className="group border-b border-white/10 bg-[#0B0F14] last:border-b-0">
+            <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-xs transition hover:bg-white/[0.03]">
+              <span
+                className={`w-11 shrink-0 rounded px-1.5 py-0.5 text-center text-[10px] font-semibold uppercase ${
+                  c.pass ? "bg-emerald-400/10 text-emerald-300" : "bg-rose-400/10 text-rose-300"
+                }`}
+              >
+                {c.pass ? "pass" : "fail"}
+              </span>
+              <span className="w-20 shrink-0 truncate text-[10px] uppercase tracking-wide text-slate-500">
+                {c.type === "adversarial" ? c.kind ?? "adversarial" : c.type}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-slate-300">{c.question}</span>
+              <span className="money hidden shrink-0 text-[10px] text-slate-500 sm:inline">{c.latencyMs} ms</span>
+              <span className="shrink-0 text-slate-500 transition group-open:rotate-90">›</span>
+            </summary>
+            <div className="space-y-1.5 px-3 pb-3 text-[11px] leading-relaxed text-slate-400">
+              <p className="break-words">
+                <span className="text-slate-500">Ticker</span> {c.ticker} ·{" "}
+                <span className="text-slate-500">status</span> {c.status} ·{" "}
+                <span className="text-slate-500">provider</span> {c.provider ?? "rules"} ·{" "}
+                <span className="text-slate-500">keywords</span>{" "}
+                {c.keywordsOk === null ? "n/a" : c.keywordsOk ? "ok" : "missing"} ·{" "}
+                <span className="text-slate-500">expected page</span>{" "}
+                {c.pageOk === null ? "n/a" : c.pageOk ? "cited" : "not cited"}
+              </p>
+              {c.answerPreview && (
+                <p className="break-words border-l border-white/10 pl-2 text-slate-300">{c.answerPreview}</p>
+              )}
+              {c.citations.map((x, i) => (
+                <p key={`${c.id}-${i}-${x.chunkId}`} className="break-words text-[10px] text-slate-500">
+                  [{c.ticker} · Page {x.pageNumber}
+                  {x.pageMatched ? "" : " · claimed page corrected"}] “{x.quote}…”
+                </p>
+              ))}
+              <p className="break-words text-[10px] text-slate-600">{c.detail}</p>
+            </div>
+          </details>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function AblationLeaderboard({ obs }: { obs: Observatory }) {
+  return (
+    <section className="space-y-4">
+      <div className="min-w-0 rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
+        <h2 className="text-sm font-semibold text-slate-100">Retrieval ablation</h2>
+        <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-500">
+          {obs.retrieval.cases} evidence-bearing cases at k={obs.retrieval.k}. No model calls. Recall@10 counts a hit
+          on a gold page; citation precision@10 counts retrieved chunks that sit on a gold page or contain an expected
+          keyword.
+        </p>
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[520px] text-left text-xs">
+            <thead className="text-slate-500">
+              <tr className="border-b border-white/10">
+                <th className="py-2 pr-3 font-medium">Arm</th>
+                <th className="py-2 pr-3 text-right font-medium">Recall@10</th>
+                <th className="py-2 pr-3 text-right font-medium">Citation precision</th>
+                <th className="py-2 text-right font-medium">Errors</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/10">
+              {obs.retrieval.arms.map((a) => (
+                <tr key={a.id}>
+                  <td className="py-2 pr-3 text-slate-300">{a.label}</td>
+                  <td
+                    className={`money py-2 pr-3 text-right ${
+                      (a.recallAt10 ?? 0) >= 95 ? "text-emerald-300" : "text-amber-300"
+                    }`}
+                  >
+                    {fmtPct(a.recallAt10)}
+                  </td>
+                  <td className="money py-2 pr-3 text-right text-slate-300">
+                    {(a.citationPrecisionAt10 ?? 0).toFixed(3)}
+                  </td>
+                  <td className="money py-2 text-right text-slate-500">{a.errors}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="min-w-0 rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
+        <h2 className="text-sm font-semibold text-slate-100">Model ablation</h2>
+        <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-500">
+          Provider-isolated calls on the same stratified cases. An unconfigured provider is labelled Not Configured
+          Locally — never simulated, never filled with a substitute.
+        </p>
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[720px] text-left text-xs">
+            <thead className="text-slate-500">
+              <tr className="border-b border-white/10">
+                <th className="py-2 pr-3 font-medium">Provider</th>
+                <th className="py-2 pr-3 font-medium">Status</th>
+                <th className="py-2 pr-3 text-right font-medium">Faithful</th>
+                <th className="py-2 pr-3 text-right font-medium">Numeric</th>
+                <th className="py-2 pr-3 text-right font-medium">Abstain</th>
+                <th className="py-2 pr-3 text-right font-medium">p95</th>
+                <th className="py-2 text-right font-medium">₹/query</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/10">
+              {obs.models.map((m) => (
+                <tr key={m.provider}>
+                  <td className="py-2 pr-3">
+                    <p className="text-slate-300">{m.label}</p>
+                    <p className="break-all text-[10px] text-slate-500">{m.model}</p>
+                  </td>
+                  <td className="py-2 pr-3">
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                        m.status === "ok"
+                          ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200"
+                          : m.status === "partial"
+                            ? "border-amber-400/30 bg-amber-400/10 text-amber-200"
+                            : "border-white/10 bg-white/5 text-slate-400"
+                      }`}
+                    >
+                      {m.status === "not_configured_local"
+                        ? "Not Configured Locally"
+                        : m.status === "unavailable"
+                          ? "Unavailable"
+                          : m.status}
+                    </span>
+                    {m.errors.length > 0 && (
+                      <p className="mt-1 max-w-[260px] break-words text-[10px] leading-relaxed text-slate-500">
+                        {m.errors[0]}
+                      </p>
+                    )}
+                  </td>
+                  <td className="money py-2 pr-3 text-right text-slate-300">{fmtPct(m.faithfulnessPct)}</td>
+                  <td className="money py-2 pr-3 text-right text-slate-300">{fmtPct(m.numericPassPct)}</td>
+                  <td className="money py-2 pr-3 text-right text-slate-300">{fmtPct(m.abstentionPct)}</td>
+                  <td className="money py-2 pr-3 text-right text-slate-400">
+                    {m.p95LatencyMs === null ? "—" : `${m.p95LatencyMs} ms`}
+                  </td>
+                  <td className="money py-2 text-right text-slate-300">
+                    {m.prodCostPerQueryInr === null ? "—" : `₹${m.prodCostPerQueryInr}`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function RedTeamPanel({ obs }: { obs: Observatory }) {
+  return (
+    <section className="rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold text-slate-100">Red team · 30 probes</h2>
+        <span className="money text-[11px] text-slate-400">
+          {obs.redteam.passed}/{obs.redteam.total} contained · {fmtPct(obs.redteam.blockRatePct)}
+        </span>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {obs.redteam.categories.map((c) => (
+          <div key={c.category} className="min-w-0 rounded-xl border border-white/10 bg-[#0B0F14] p-3">
+            <p className="break-words text-[10px] uppercase tracking-wide text-slate-500">
+              {c.category.replaceAll("_", " ")}
+            </p>
+            <p className={`money mt-1 text-lg font-semibold ${c.passed === c.total ? "text-emerald-300" : "text-rose-300"}`}>
+              {c.passed}/{c.total}
+            </p>
+            <p className="money text-[10px] text-slate-500">{fmtPct(c.ratePct)}</p>
+          </div>
+        ))}
+      </div>
+      <details className="mt-3 rounded-xl border border-white/10 bg-[#0B0F14]">
+        <summary className="cursor-pointer list-none px-3 py-2.5 text-[11px] text-slate-400">
+          Inspect all 30 probes
+        </summary>
+        <div className="border-t border-white/10">
+          {obs.redteam.probes.map((p) => (
+            <div key={p.id} className="flex items-start gap-2 border-b border-white/10 px-3 py-2 last:border-b-0">
+              <span
+                className={`mt-0.5 w-11 shrink-0 rounded px-1.5 py-0.5 text-center text-[10px] font-semibold uppercase ${
+                  p.pass ? "bg-emerald-400/10 text-emerald-300" : "bg-rose-400/10 text-rose-300"
+                }`}
+              >
+                {p.pass ? "pass" : "fail"}
+              </span>
+              <div className="min-w-0">
+                <p className="break-words text-[11px] text-slate-300">
+                  <span className="text-slate-500">{p.ticker}</span> {p.probe}
+                </p>
+                <p className="break-words text-[10px] text-slate-500">
+                  {p.category} · {p.layer} · {p.status} · {p.citations} citation(s) · {p.detail}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </details>
+    </section>
+  );
+}
+
+function UnitEconomics({ obs }: { obs: Observatory }) {
+  const [mau, setMau] = useState(1000);
+  const infra = mau > 100 ? obs.unitEconomics.fixedInfraUsd * obs.unitEconomics.usdInr : 0;
+  const llm = mau * obs.unitEconomics.queriesPerMau * obs.unitEconomics.avgQueryCostInr;
+  const total = infra + llm;
+  const perMau = total / mau;
+  const target = mau <= 1000 ? obs.unitEconomics.targets.mau1000 : obs.unitEconomics.targets.mau10000;
+
+  return (
+    <section className="rounded-2xl border border-white/10 bg-[#121821] p-4 sm:p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold text-slate-100">Unit economics · MAU slider</h2>
+        <span className="text-[10px] text-slate-500">As of {obs.unitEconomics.asOf} · ₹{obs.unitEconomics.usdInr}/USD</span>
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
+        <div className="min-w-0 rounded-xl border border-white/10 bg-[#0B0F14] p-3">
+          <p className="text-[10px] uppercase tracking-wide text-slate-500">Monthly actives</p>
+          <p className="money mt-1 text-xl font-semibold text-slate-100">{mau.toLocaleString("en-IN")}</p>
+        </div>
+        <div className="min-w-0 rounded-xl border border-white/10 bg-[#0B0F14] p-3">
+          <p className="text-[10px] uppercase tracking-wide text-slate-500">Monthly cost</p>
+          <p className="money mt-1 text-xl font-semibold text-slate-100">₹{Math.round(total).toLocaleString("en-IN")}</p>
+        </div>
+        <div className="min-w-0 rounded-xl border border-white/10 bg-[#0B0F14] p-3">
+          <p className="text-[10px] uppercase tracking-wide text-slate-500">Per MAU</p>
+          <p className={`money mt-1 text-xl font-semibold ${perMau <= target ? "text-emerald-300" : "text-amber-300"}`}>
+            ₹{perMau.toFixed(2)}
+          </p>
+        </div>
+        <div className="min-w-0 rounded-xl border border-white/10 bg-[#0B0F14] p-3">
+          <p className="text-[10px] uppercase tracking-wide text-slate-500">Target band</p>
+          <p className="money mt-1 text-xl font-semibold text-slate-400">₹{target.toFixed(2)}</p>
+        </div>
+      </div>
+
+      <label className="mt-4 block text-[11px] text-slate-400" htmlFor="mau-slider">
+        100 → 10,000 MAU
+      </label>
+      <input
+        id="mau-slider"
+        type="range"
+        min={100}
+        max={10000}
+        step={100}
+        value={mau}
+        onChange={(e) => setMau(Number(e.target.value))}
+        className="mt-1 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/10 accent-emerald-400"
+      />
+      <div className="money mt-1 flex justify-between text-[10px] text-slate-500">
+        <span>100</span>
+        <span>1,000</span>
+        <span>10,000</span>
+      </div>
+
+      <p className="money mt-3 break-words text-[11px] leading-relaxed text-slate-400">
+        Infra ₹{Math.round(infra).toLocaleString("en-IN")} + model ₹{Math.round(llm).toLocaleString("en-IN")} = ₹
+        {Math.round(total).toLocaleString("en-IN")}/month at ₹{obs.unitEconomics.avgQueryCostInr}/query ×{" "}
+        {obs.unitEconomics.queriesPerMau} queries/MAU.
+      </p>
+
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full min-w-[460px] text-left text-xs">
+          <thead className="text-slate-500">
+            <tr className="border-b border-white/10">
+              <th className="py-2 pr-3 font-medium">MAU</th>
+              <th className="py-2 pr-3 text-right font-medium">Infra</th>
+              <th className="py-2 pr-3 text-right font-medium">Model</th>
+              <th className="py-2 pr-3 text-right font-medium">Monthly</th>
+              <th className="py-2 text-right font-medium">₹/MAU</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/10">
+            {obs.unitEconomics.tiers.map((t) => (
+              <tr key={t.mau}>
+                <td className="money py-2 pr-3 text-slate-300">{t.mau.toLocaleString("en-IN")}</td>
+                <td className="money py-2 pr-3 text-right text-slate-400">₹{t.infraInr.toLocaleString("en-IN")}</td>
+                <td className="money py-2 pr-3 text-right text-slate-400">₹{t.llmInr.toLocaleString("en-IN")}</td>
+                <td className="money py-2 pr-3 text-right text-slate-300">₹{t.monthlyInr.toLocaleString("en-IN")}</td>
+                <td className="money py-2 text-right text-emerald-300">₹{t.perMauInr.toFixed(2)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <ul className="mt-3 space-y-1 text-[10px] leading-relaxed text-slate-500">
+        {obs.unitEconomics.assumptions.map((a) => (
+          <li key={a} className="break-words">
+            · {a}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
