@@ -7,10 +7,28 @@ import { requireEnv } from "./env";
  */
 const globalForPg = globalThis as unknown as { __nlPool?: Pool };
 
+/**
+ * `pg` v8 treats `sslmode=require` in a connection string as `verify-full`,
+ * which rejects the Supabase pooler's certificate chain even though TLS is
+ * enforced explicitly below. Strip the parameter so the `ssl` config stays
+ * authoritative, and accept the URL whether or not it carries `sslmode`.
+ */
+function databaseUrl(): string {
+  const raw = requireEnv("DATABASE_URL");
+  try {
+    const url = new URL(raw);
+    url.searchParams.delete("sslmode");
+    url.searchParams.delete("uselibpqcompat");
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
 export function pool(): Pool {
   if (!globalForPg.__nlPool) {
     const created = new Pool({
-      connectionString: requireEnv("DATABASE_URL"),
+      connectionString: databaseUrl(),
       max: 4,
       idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 15_000,
