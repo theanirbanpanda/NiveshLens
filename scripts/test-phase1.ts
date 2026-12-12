@@ -25,7 +25,7 @@ function fail(message: string): never {
 
 async function main() {
   loadEnv();
-  if (!fs.existsSync(FILE)) fail(`Missing ${FILE}. Set LOCAL_HOLDINGS_FILE to a Zerodha export, or keep the synthetic sample at ./public/sample-zerodha.xlsx.`);
+  if (!fs.existsSync(FILE)) fail(`Missing ${FILE}. Set LOCAL_HOLDINGS_FILE to a Zerodha export, or keep the bundled Kite sample at ./public/sample-zerodha.xlsx.`);
 
   const portfolio = parseZerodhaFile(fs.readFileSync(FILE));
   const { holdings, meta } = portfolio;

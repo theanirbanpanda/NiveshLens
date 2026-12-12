@@ -5,7 +5,7 @@ import type { Announcement, Fundamentals, FilingLink } from "./fetcher";
 /**
  * Typed access to the on-demand index and the brief cache.
  *
- * The demo must load a brief in under 200 ms, so every read path here is a
+ * The sample portfolio must open a brief in under 200 ms, so every read path is a
  * single primary-key lookup. Expensive work (Screener, PDF, embeddings, models)
  * happens only in `ingestOnDemand` / `scripts/precompute-briefs.ts`.
  */

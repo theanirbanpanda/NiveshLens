@@ -290,7 +290,7 @@ def main() -> int:
 
         # ── Retention ────────────────────────────────────────────────────────
         # The app only ever reads the latest close and the last 20 sessions of
-        # volume (lib/demoPortfolio.ts, app/api/ipo-accountability/route.ts,
+        # volume (lib/taxEngine.ts, app/api/ipo-accountability/route.ts,
         # scripts/seed-lockins.ts). Keeping every row forever grows this table
         # by ~2.7 MB/day, which fills the free 500 MB database in ~7 months.
         # 90 days is 4.5x the longest lookback actually used. Set

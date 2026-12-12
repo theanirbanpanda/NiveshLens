@@ -85,6 +85,10 @@ export async function POST(request: Request) {
   }
 
   const controls = readControls(form);
+  // The UI tags the bundled sample so the identity bar can label it as such.
+  // Anything else is a user upload, and the server never trusts the client for
+  // the numbers — only for this cosmetic label.
+  const source: "sample" | "upload" = form.get("source") === "sample" ? "sample" : "upload";
 
   let parsed;
   try {
@@ -99,6 +103,12 @@ export async function POST(request: Request) {
       { status: 422 },
     );
   }
+
+  // Identity metadata the workspace header renders. The file name comes from
+  // the multipart part; client id and statement date come from the banner the
+  // parser read, and stay absent when the file does not print them.
+  parsed.meta.fileName = file.name;
+  parsed.meta.source = source;
 
   // Resolve every row against the canonical instrument master: ISIN first,
   // then symbol, then a suffix-stripped symbol (`GOLDIETF-E` -> `GOLDIETF`).

@@ -150,7 +150,7 @@ async function main() {
     ["Prompt 2 · Reg-32", true, "lib/reg32Lockin.ts — Annex A ±0.5% reconciliation, SEBI T+3 estimate, exchange-notice lock-ins, ADV overhang"],
     ["Prompt 2 · promises", true, "lib/promiseLedger.ts — hard/soft classification, no false 'missed' without a later filing"],
     ["Prompt 2 · tax", true, "lib/taxEngine.ts — FY26–27 STCG 20.8%, LTCG 12.5% above ₹1.25L, STT-netted harvest, ETF treatment"],
-    ["Prompt 2 · demo", true, "lib/demoPortfolio.ts — DEMO-USER showcase, no client id/PAN/file, prices from stored bhavcopy closes"],
+    ["Prompt 2 · sample", true, "public/sample-zerodha.xlsx — real Kite export with the Client ID masked to SAMPLE-KITE; same parser path as an upload"],
     ["Prompt 2 · observatory", true, "scripts/eval-observatory.ts — 50 cases, 3 retrieval arms, provider-isolated models, 30 red-team probes, kill criteria, MAU calculator"],
     ["Prompt 2 · feature gate", true, "scripts/test-features.ts (`npm run test:features`) — deterministic Prompt 2 arithmetic"],
   ];
@@ -187,7 +187,7 @@ async function main() {
   try {
     const sample = parseZerodhaFile(fs.readFileSync(sampleFile));
     const r = reconcile(computeRisk(sample.holdings), sample.meta.brokerSummary);
-    line("Synthetic demo workbook (public/sample-zerodha.xlsx):");
+    line("Bundled Kite sample (public/sample-zerodha.xlsx, Client ID masked):");
     line(`  holdings ${sample.holdings.length} · value ${inr(r.totals.currentValue)} · P&L ${inr(r.totals.pnl)} (${pct(r.totals.pnlPct)}) · reconciliation ${r.reconciliation.ok === null ? "n/a" : r.reconciliation.ok ? "exact" : "mismatch"}`);
     line(`  ETFs excluded from sector math: ${r.totals.etfCount}; top sector ${r.concentration.topSector} ${pct(r.concentration.topSectorWeightPct)}`);
   } catch (err) {
@@ -472,7 +472,7 @@ async function main() {
   line("- Vercel deployment: this local packet does not attest to the live deployment; the Phase 4 summary records the deploy URL and smoke check.");
   line("- Fallback proof: run `npm run test:fallback`; the hardening gate additionally forces a Groq 429 and requires Workers AI or tier-5 degradation.");
   line("- The sample workbook is synthetic; the real broker export stays gitignored.");
-  line("- Demo mode uses the anonymised DEMO-USER portfolio: quantities and cost bases are illustrative, prices are real bhavcopy closes.");
+  line("- The sample workspace is a real Kite holdings export bundled at public/sample-zerodha.xlsx with the Client ID masked to SAMPLE-KITE; it runs through the same /api/analyze-portfolio path as an upload. Uploaded files are parsed in memory and never stored.");
   line("- Reg-32 utilisation is shown only where a monitoring-agency report exists (currently Pine Labs, CARE Ratings Sept 2026); other IPOs show an honest empty state.");
   line("- Promise statuses stay pending/tracking until a later filing exists; the current corpus has one quarter per ticker, so no promise is marked missed.");
   line("- Cloudflare Workers AI is not configured locally, so its ablation arm reports Not Configured Locally and is never simulated.");

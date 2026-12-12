@@ -52,6 +52,18 @@ export interface HoldingsFileMeta {
   /** How the columns were resolved. "zerodha" is the exact layout fast path. */
   mappingSource: MappingSource;
   /**
+   * Client id printed by the broker in the statement header, e.g.
+   * ["Client ID", "SAMPLE-KITE"]. Present only when the file actually prints
+   * one; never inferred from the filename or the holdings.
+   */
+  clientId?: string;
+  /** Statement date from the banner ("… as on 2026-12-08"), ISO when parseable. */
+  asOfDate?: string;
+  /** Original upload name, captured by /api/analyze-portfolio. */
+  fileName?: string;
+  /** How this workspace was loaded: the bundled sample or a user upload. */
+  source?: "sample" | "upload";
+  /**
    * True when a non-Zerodha file was auto-mapped, so the UI should ask the user
    * to confirm the detected columns before trusting the numbers.
    */

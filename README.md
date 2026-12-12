@@ -14,7 +14,7 @@ AI portfolio risk checkup and citation-backed earnings radar for Indian retail i
 6. **IPO accountability** — SEBI Reg-32 Annex A utilisation reconciled to ±0.5%, plus exchange-notice lock-in tranches and ADV-based overhang.
 7. **Promise vs delivery** — hard commitments and soft aspirations kept separate; a promise is never marked missed without a later filing.
 8. **FY26–27 tax math** — STCG 20.8%, LTCG 12.5% above ₹1.25L, STT-netted harvesting, ETF treatment, no advice.
-9. **Demo mode** — one click loads a clean `DEMO-USER` showcase portfolio (no real client id, PAN or file) priced from stored bhavcopy closes.
+9. **Sample workspace** — one click loads a real Kite holdings export from `public/sample-zerodha.xlsx` with the Client ID masked to `SAMPLE-KITE`, parsed through the same `POST /api/analyze-portfolio` path as an upload and labelled `SAMPLE PORTFOLIO` in the identity bar.
 10. **Public eval report** — `/evals` renders the artefact written by `npm run eval` and the 50-case `npm run eval:observatory`: kill criteria, retrieval/model ablations, a 30-probe red team and a ₹/MAU calculator.
 
 ## Non-negotiables encoded in the code
@@ -72,13 +72,12 @@ Daily prices apply `PRICE_RETENTION_DAYS` (default 90; `0` keeps everything). Th
 - `POST /api/contagion` — `{ holdings }` → true-economic clusters and five deterministic shocks.
 - `POST /api/ipo-accountability` — `{ holdings }` → Reg-32 utilisation reconciliation and lock-in overhang.
 - `POST /api/promise-ledger` — `{ holdings }` → promise status by company, with source pages.
-- `GET /api/demo-portfolio` — anonymised `DEMO-USER` showcase portfolio.
 - `GET /api/evals` — serves `evals/results.json`.
 - `GET /api/observatory` — serves `data/evals-latest.json` (404 until the observatory has run).
 
 ## Corpus
 
-The demo corpus contains one quarter of NSE earnings-call transcripts or investor decks for ten tickers — ASIANPAINT, ATHERENERG, PINELABS, TCS, HDFCBANK, INFY, ITC, RELIANCE, TRENT and KPITTECH — downloaded from NSE/Screener sources into `data/pdfs/`. The manifest in `scripts/corpus-manifest.json` records each source URL; `supabase/schema.sql` creates `filing_chunks` and the ticker-restricted `match_filing_chunks` RPC. Holdings without an indexed transcript are badged in the UI and generate no brief — never a hallucinated one. ETFs are excluded from sector maths and badged as having no earnings call; gold/silver ETFs still receive a deterministic bullion edge in the contagion engine.
+The seeded corpus contains one quarter of NSE earnings-call transcripts or investor decks for ten tickers — ASIANPAINT, ATHERENERG, PINELABS, TCS, HDFCBANK, INFY, ITC, RELIANCE, TRENT and KPITTECH — downloaded from NSE/Screener sources into `data/pdfs/`. The manifest in `scripts/corpus-manifest.json` records each source URL; `supabase/schema.sql` creates `filing_chunks` and the ticker-restricted `match_filing_chunks` RPC. Holdings without an indexed transcript are badged in the UI and generate no brief — never a hallucinated one. ETFs are excluded from sector maths and badged as having no earnings call; gold/silver ETFs still receive a deterministic bullion edge in the contagion engine.
 
 ## Disclaimer
 

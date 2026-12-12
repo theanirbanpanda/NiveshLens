@@ -6,7 +6,6 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/api/evals": ["./evals/results.json"],
     "/api/observatory": ["./data/evals-latest.json"],
-    "/api/demo-portfolio": ["./data/demo-portfolio.json"],
   },
 };
 

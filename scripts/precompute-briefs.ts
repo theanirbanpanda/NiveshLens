@@ -8,7 +8,7 @@ import { generateStockBrief } from "../lib/agents";
 import { readBriefCache, writeBriefCache, type StockIntelPayload } from "../lib/stockIntel";
 
 /**
- * Warm the demo path.
+ * Warm the sample path.
  *
  * For each pre-indexed sample stock this writes:
  *   - `indexed_stocks` with fundamentals + recent announcements, and

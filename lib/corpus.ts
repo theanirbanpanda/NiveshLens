@@ -4,7 +4,7 @@ import { toPgVector } from "./embeddings";
 
 /**
  * Corpus metadata lives in two places:
- *   - the curated manifest (the five pre-indexed demo filings), and
+ *   - the curated manifest (the pre-indexed filings shipped with the corpus), and
  *   - `indexed_stocks`, written by the on-demand pipeline.
  *
  * Neither stores the filing text; chunk/page counts come from Postgres. The

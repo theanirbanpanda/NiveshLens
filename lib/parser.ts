@@ -203,6 +203,95 @@ function findHeaderRow(rows: unknown[][]): number {
   return findZerodhaHeaderRow(rows);
 }
 
+/* --------------------------------------------------- statement identity */
+
+const MONTHS: Record<string, string> = {
+  jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+  jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12",
+};
+
+/** Parses a printed date into ISO YYYY-MM-DD; returns null when it is not a date. */
+function isoDate(raw: string): string | null {
+  const s = raw.trim().replace(/[.,;]+$/, "");
+  const pad = (v: string) => v.padStart(2, "0");
+  const valid = (y: string, m: string, d: string) => {
+    const month = Number(m);
+    const day = Number(d);
+    if (Number(y) < 1900 || Number(y) > 2200) return null;
+    if (month < 1 || month > 12) return null;
+    if (day < 1 || day > 31) return null;
+    return `${y}-${pad(m)}-${pad(d)}`;
+  };
+
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) return valid(iso[1], iso[2], iso[3]);
+
+  // Indian statements print day first: 08-12-2026 or 08/12/2026.
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmy) return valid(dmy[3], dmy[2], dmy[1]);
+
+  const words = s.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/);
+  if (words) {
+    const m = MONTHS[words[2].slice(0, 3).toLowerCase()];
+    if (m) return valid(words[3], m, words[1]);
+  }
+  return null;
+}
+
+function cleanClientId(raw: unknown): string | undefined {
+  const value = norm(raw).replace(/^["'`]|["'`]$/g, "").trim();
+  if (!value) return undefined;
+  // A client id is a short code, not a sentence. Anything long or spaced is
+  // some other banner cell and must not be presented as an identity.
+  if (value.length > 32 || /\s{2,}/.test(value)) return undefined;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)) return undefined;
+  return value;
+}
+
+/**
+ * Reads the client id and statement date from the banner rows above the
+ * holdings header. Strictly literal: if the file does not print "Client ID"
+ * followed by a code, or a date after "as on", the field stays absent.
+ */
+function readStatementIdentity(
+  rows: unknown[][],
+  headerIdx: number,
+): Pick<HoldingsFileMeta, "clientId" | "asOfDate"> {
+  const out: Pick<HoldingsFileMeta, "clientId" | "asOfDate"> = {};
+  const banner = rows.slice(0, Math.max(headerIdx, 0));
+
+  for (const row of banner) {
+    for (let i = 0; i < row.length; i++) {
+      const cell = norm(row[i]);
+      if (!cell) continue;
+
+      if (out.clientId === undefined) {
+        const inline = cell.match(/^client\s*(?:id|code)\s*[:#-]\s*(.+)$/i);
+        if (inline) {
+          out.clientId = cleanClientId(inline[1]);
+        } else if (/^client\s*(?:id|code)$/i.test(cell)) {
+          for (let j = i + 1; j < row.length; j++) {
+            const candidate = cleanClientId(row[j]);
+            if (candidate) {
+              out.clientId = candidate;
+              break;
+            }
+          }
+        }
+      }
+
+      if (out.asOfDate === undefined) {
+        const asOn = cell.match(/\bas\s+on\s+(.+)$/i);
+        if (asOn) {
+          out.asOfDate = isoDate(asOn[1]) ?? asOn[1].trim();
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
 /* --------------------------------------------------- universal column match */
 
 interface ColumnMatch {
@@ -582,6 +671,7 @@ function buildPortfolio(opts: BuildOptions): ParsedPortfolio {
 
   const validated = HoldingsSchema.parse(holdings);
   const summary = readBrokerSummary(rows, headerIdx);
+  const identity = readStatementIdentity(rows, headerIdx);
   const current = round2(validated.reduce((s, h) => s + h.currentValue, 0));
   if (summary?.currentValue && Math.abs(summary.currentValue - current) > 1) {
     warnings.push(
@@ -602,6 +692,8 @@ function buildPortfolio(opts: BuildOptions): ParsedPortfolio {
       mapping: opts.mapping,
       mappingSource: opts.mappingSource,
       autoMapped: opts.autoMapped,
+      ...(identity.clientId ? { clientId: identity.clientId } : {}),
+      ...(identity.asOfDate ? { asOfDate: identity.asOfDate } : {}),
       warnings,
     },
   };

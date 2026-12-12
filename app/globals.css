@@ -87,9 +87,18 @@ details > summary::-webkit-details-marker {
   letter-spacing: -0.01em;
 }
 
+/* Inactive workspace tabs are hidden on screen but always included in the
+   printed report, so "Save Report PDF" keeps covering the whole workspace. */
+.tab-offscreen {
+  display: none;
+}
+
 /* The "Save Report PDF" button calls window.print(). Keep the report intact and
    drop navigation, upload and interactive-only chrome from the printout. */
 @media print {
+  .tab-offscreen {
+    display: block !important;
+  }
   header,
   footer,
   .no-print {

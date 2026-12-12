@@ -32,9 +32,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </span>
             </Link>
             <nav className="flex shrink-0 items-center gap-2 text-sm sm:gap-4">
-              <Link href="/" className="hidden text-slate-400 transition hover:text-slate-100 sm:block">
-                Portfolio
-              </Link>
               <Link
                 href="/evals"
                 className="rounded-full border border-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-emerald-400/40 hover:text-emerald-400"
