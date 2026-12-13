@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import "./globals.css";
-import { SaveReportButton } from "./save-report-button";
+import { ConnectAiPanel } from "./components/ConnectAiPanel";
+import { HeaderNav } from "./components/HeaderNav";
+import { PortfolioPresenceGate, PortfolioPresenceProvider } from "./components/PortfolioPresence";
 
 export const metadata: Metadata = {
   title: "NiveshLens — Own your stocks with open eyes",
@@ -21,44 +23,41 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
       </head>
       <body className="min-h-screen bg-[#0B0F14] text-slate-100 antialiased">
-        <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0B0F14]/85 backdrop-blur">
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
-            <Link href="/" className="flex min-w-0 items-center gap-2">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-400/30 bg-emerald-400/10 text-xs font-semibold text-emerald-400">
-                NL
-              </span>
-              <span className="truncate text-base font-semibold tracking-tight text-slate-100">
-                NiveshLens
-              </span>
-            </Link>
-            <nav className="flex shrink-0 items-center gap-2 text-sm sm:gap-4">
-              <Link
-                href="/evals"
-                className="rounded-full border border-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-emerald-400/40 hover:text-emerald-400"
-              >
-                Eval &amp; Trust Proof
+        <PortfolioPresenceProvider>
+          <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0B0F14]/85 backdrop-blur">
+            <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+              <Link href="/" className="flex min-w-0 items-center gap-2">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-400/30 bg-emerald-400/10 text-xs font-semibold text-emerald-400">
+                  NL
+                </span>
+                <span className="truncate text-base font-semibold tracking-tight text-slate-100">
+                  NiveshLens
+                </span>
               </Link>
-              <span className="block">
-                <SaveReportButton />
-              </span>
-            </nav>
-          </div>
-        </header>
+              <HeaderNav />
+            </div>
+          </header>
 
-        <main className="mx-auto max-w-6xl px-4 pb-20 sm:px-6">{children}</main>
+          <main className="mx-auto max-w-6xl px-4 pb-20 sm:px-6">{children}</main>
 
-        <footer className="border-t border-white/10 px-4 py-8 sm:px-6">
-          <div className="mx-auto max-w-6xl space-y-2 text-xs leading-relaxed text-slate-500">
-            <p>
-              NiveshLens is a research and education tool. It is not a SEBI-registered investment adviser and
-              does not provide buy, sell or hold recommendations, target prices or return projections.
-            </p>
-            <p>
-              Every quote is verified character-for-character against the NSE earnings-call transcript shown
-              beside it. All rupee figures are deterministic arithmetic on your own uploaded file.
-            </p>
-          </div>
-        </footer>
+          <footer className="border-t border-white/10 px-4 py-8 sm:px-6">
+            <div className="mx-auto max-w-6xl space-y-2 text-xs leading-relaxed text-slate-500">
+              <p>
+                NiveshLens is a research and education tool. It is not a SEBI-registered investment adviser and
+                does not provide buy, sell or hold recommendations, target prices or return projections.
+              </p>
+              <p>
+                Every quote is verified character-for-character against the NSE earnings-call transcript shown
+                beside it. All rupee figures are deterministic arithmetic on your own uploaded file.
+              </p>
+              <div className="pt-2 sm:hidden">
+                <PortfolioPresenceGate>
+                  <ConnectAiPanel label="MCP Server" />
+                </PortfolioPresenceGate>
+              </div>
+            </div>
+          </footer>
+        </PortfolioPresenceProvider>
       </body>
     </html>
   );

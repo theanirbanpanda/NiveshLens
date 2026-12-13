@@ -51,6 +51,7 @@ Required environment variables: `DATABASE_URL`, `LLAMA_CLOUD_API_KEY`, `GEMINI_A
 | `npm run eval:observatory` | Runs the 50-case gate (`evals/golden-50.json`), 3-arm retrieval and provider-isolated model ablations, the 30-probe red team (`evals/redteam-30.json`), kill criteria and the MAU calculator; writes `data/evals-latest.json` and appends `eval_snapshots`. |
 | `npm run test:features` | Deterministic Prompt 2 gate: contagion shock arithmetic, ETF bypass, quote drop, Reg-32 ±0.5%, T+3 estimate, overhang, promise classification, absence detection and FY26–27 tax math. |
 | `npm run test:hardening` | Prompt 1 hardening gate (indexes, verification, SEBI/IPI, latency). |
+| `npm run test:mcp` | Stateless MCP smoke test: initialize, `tools/list`, a real DB-backed tool call, bad-input/unknown-method handling and the optional Bearer guard. |
 | `npm run check:parser` | Parses the local fixture and prints the deterministic risk report. |
 | `npx tsx scripts/ingest-from-filings.ts` | Index freshly-synced Reg-30/32 filings: page-preserving chunks, contextual header, Gemini `gemini-embedding-001` (768-d) embeddings, idempotent by PDF `sha256`. |
 | `npx tsx scripts/backfill-contextual.ts` | Backfill the deterministic company / doc-type / quarter / page header into `filing_chunks.contextual_content`. |
@@ -74,6 +75,11 @@ Daily prices apply `PRICE_RETENTION_DAYS` (default 90; `0` keeps everything). Th
 - `POST /api/promise-ledger` — `{ holdings }` → promise status by company, with source pages.
 - `GET /api/evals` — serves `evals/results.json`.
 - `GET /api/observatory` — serves `data/evals-latest.json` (404 until the observatory has run).
+- `POST /api/mcp` — read-only MCP server (stateless Streamable HTTP, JSON-RPC 2.0). Four DB-only tools: hidden exposure, IPO accountability, promise audit and verified filing search. No model, crawl or broker credential is used.
+
+## MCP
+
+The header's **MCP Server** panel shows the exact endpoint and copy-paste configs for Claude Code, Cursor, VS Code and stdio-only clients. `POST /api/mcp` implements `initialize`, `tools/list`, `tools/call` and `ping`; notifications return `202`. Set `NIVESHLENS_MCP_TOKEN` to require `Authorization: Bearer <token>` — when unset, requests are allowed (local dev). Every tool call is a Postgres read that carries page-level citations; unindexed symbols return `status: "unindexed"` rather than an estimate.
 
 ## Corpus
 

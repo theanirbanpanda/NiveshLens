@@ -20,6 +20,7 @@ import { OverviewTab } from "./components/workspace/OverviewTab";
 import { RisksTab } from "./components/workspace/RisksTab";
 import { AskPanel } from "./components/workspace/AskPanel";
 import { useDiagnostics } from "./components/workspace/useDiagnostics";
+import { usePortfolioPresence } from "./components/PortfolioPresence";
 import { isDatabaseFailure } from "./components/format";
 
 /* ------------------------------------------------------------------- page */
@@ -177,6 +178,14 @@ export default function HomePage() {
   }, []);
 
   const diagnostics = useDiagnostics(data?.holdings ?? []);
+  const { setHasPortfolio } = usePortfolioPresence();
+
+  // Publish workspace presence so the header can show MCP / eval / print
+  // actions only while a portfolio (sample or uploaded) is on screen.
+  useEffect(() => {
+    setHasPortfolio(Boolean(data));
+    return () => setHasPortfolio(false);
+  }, [data, setHasPortfolio]);
 
   const tax = useMemo(() => {
     if (!data) return null;

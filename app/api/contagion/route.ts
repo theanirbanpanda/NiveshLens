@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { isDatabaseUnavailable } from "@/lib/db";
-import { loadRiskGraphs } from "@/lib/riskGraph";
-import { computeContagion, type ContagionHolding } from "@/lib/contagionEngine";
+import { computeContagionForHoldings } from "@/lib/contagionService";
+import type { ContagionHolding } from "@/lib/contagionEngine";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,11 +46,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const graphs = await loadRiskGraphs(holdings.map((h) => h.isin).filter(Boolean));
-    const edgeMap = new Map(
-      [...graphs.values()].map((g) => [g.isin.toUpperCase(), g.edges] as const),
-    );
-    const result = computeContagion(holdings, edgeMap);
+    const result = await computeContagionForHoldings(holdings);
     return NextResponse.json(result, { headers: { "cache-control": "no-store" } });
   } catch (err) {
     if (isDatabaseUnavailable(err)) {
