@@ -2,8 +2,12 @@
 
 import { useEffect, useState } from "react";
 import type { ContagionResult } from "@/lib/contagionEngine";
-import type { IpoAccountabilityResponse, PromiseLedgerResponse } from "../IpoAccountabilityPanel";
-import type { ApiHolding, ApiError } from "@/lib/uiTypes";
+import type {
+  ApiHolding,
+  ApiError,
+  IpoAccountabilityResponse,
+  PromiseLedgerResponse,
+} from "@/lib/uiTypes";
 
 /**
  * Fetches the three deterministic engines once per portfolio shape:

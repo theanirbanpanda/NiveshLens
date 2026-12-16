@@ -58,7 +58,7 @@ function CopyButton({
     <button
       type="button"
       onClick={() => onCopy(id)}
-      className="shrink-0 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-medium text-slate-300 transition hover:border-white/20 hover:bg-white/10"
+      className="shrink-0 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-1 text-[10px] font-medium text-sub transition hover:border-[var(--border-focus)] hover:bg-[var(--bg-active)]"
     >
       {copied === id ? "Copied" : "Copy"}
     </button>
@@ -81,16 +81,16 @@ function Snippet({
   onCopy: (id: string) => void;
 }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-white/10 bg-black/30">
-      <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
-        <p className="min-w-0 truncate text-[11px] font-medium text-slate-300">{label}</p>
+    <div className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
+        <p className="min-w-0 truncate text-[11px] font-medium text-sub">{label}</p>
         <CopyButton id={id} copied={copied} onCopy={onCopy} />
       </div>
-      <pre className="overflow-x-auto px-3 py-2.5 text-[11px] leading-relaxed text-slate-300">
+      <pre className="overflow-x-auto px-3 py-2.5 text-[11px] leading-relaxed text-sub">
         <code>{code}</code>
       </pre>
       {note && (
-        <p className="border-t border-white/10 px-3 py-2 text-[10px] leading-relaxed text-slate-500">
+        <p className="border-t border-[var(--border-hairline)] px-3 py-2 text-[10px] leading-relaxed text-dim">
           {note}
         </p>
       )}
@@ -206,6 +206,10 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
 
   const endpoints = snippetFor(endpoint);
   const remoteOrigin = endpoint.replace(/\/api\/mcp$/, "");
+  const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(endpoint);
+  const publicEndpoint = isLocalOrigin
+    ? "https://<your-deployed-domain>/api/mcp"
+    : `${remoteOrigin}/api/mcp`;
 
   return (
     <>
@@ -214,7 +218,7 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
         onClick={() => setOpen(true)}
         aria-haspopup="dialog"
         aria-label="Open MCP server connection details"
-        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 transition hover:border-emerald-400/40 hover:text-emerald-400 sm:px-3 sm:text-xs"
+        className="header-action whitespace-nowrap"
       >
         <svg
           aria-hidden
@@ -233,7 +237,7 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
         open &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--overlay)] p-0 backdrop-blur-sm sm:items-center sm:p-4"
             onMouseDown={(event) => {
               if (event.target === event.currentTarget) setOpen(false);
             }}
@@ -242,14 +246,14 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
             role="dialog"
             aria-modal="true"
             aria-labelledby="connect-ai-title"
-            className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-2xl border border-white/10 bg-[#0F141B] shadow-2xl sm:rounded-2xl"
+            className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-2xl border border-[var(--border-hairline)] surface-card shadow-2xl sm:rounded-2xl"
           >
-            <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-white/10 bg-[#0F141B] px-4 py-3">
+            <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3">
               <div className="min-w-0">
-                <h2 id="connect-ai-title" className="text-sm font-semibold text-slate-100">
+                <h2 id="connect-ai-title" className="text-sm font-semibold text-main">
                   Connect an AI app
                 </h2>
-                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                <p className="mt-0.5 text-[11px] leading-relaxed text-dim">
                   Read-only MCP server · 4 tools · no portfolio upload, no credentials
                 </p>
               </div>
@@ -257,7 +261,7 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
                 ref={closeRef}
                 type="button"
                 onClick={() => setOpen(false)}
-                className="shrink-0 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300 transition hover:bg-white/10"
+                className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs text-sub transition hover:bg-[var(--bg-active)]"
                 aria-label="Close"
               >
                 Close
@@ -265,10 +269,10 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
             </div>
 
             <div className="space-y-3 px-4 py-4">
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <p className="text-[10px] uppercase tracking-wide text-slate-500">Server URL</p>
+              <div className="rounded-xl border border-[var(--border-hairline)] surface-subtle p-3">
+                <p className="text-[10px] uppercase tracking-wide text-dim">Server URL</p>
                 <div className="mt-1.5 flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md bg-black/40 px-2 py-1.5 text-[11px] text-emerald-300">
+                  <code className="min-w-0 flex-1 truncate rounded-md bg-[var(--bg-subtle)] px-2 py-1.5 text-[11px] text-main">
                     {endpoint}
                   </code>
                   <CopyButton id="endpoint" copied={copied} onCopy={() => void copy("endpoint", endpoint)} />
@@ -278,14 +282,14 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
                     type="button"
                     onClick={() => void runTest()}
                     disabled={testing}
-                    className="min-h-8 rounded-lg bg-emerald-400 px-3 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-60"
+                    className="btn-primary min-h-8 rounded-lg px-3 py-1 text-[11px] font-semibold disabled:opacity-60"
                   >
                     {testing ? "Testing…" : "Test handshake"}
                   </button>
                   {test && (
                     <p
                       role="status"
-                      className={`text-[11px] leading-relaxed ${test.ok ? "text-emerald-300" : "text-amber-300"}`}
+                      className={`text-[11px] leading-relaxed ${test.ok ? "text-main" : "text-[var(--amber-text)]"}`}
                     >
                       {test.text}
                     </p>
@@ -293,13 +297,13 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2.5 text-[11px] leading-relaxed text-amber-200/90">
-                <span className="font-medium text-amber-200">Where this URL works.</span>{" "}
+              <div className="rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--amber-text)]">
+                <span className="font-medium text-[var(--amber-text)]">Where this URL works.</span>{" "}
                 Clients running on this machine (Claude Code, Cursor, VS Code, Windsurf) can reach{" "}
-                <code className="rounded bg-black/30 px-1">{endpoint}</code>. Claude.ai and Claude
+                <code className="rounded bg-[var(--bg-subtle)] px-1">{endpoint}</code>. Claude.ai and Claude
                 Desktop custom connectors run in Anthropic&apos;s cloud, so they need a public HTTPS
                 URL — deploy the app first, then paste{" "}
-                <code className="rounded bg-black/30 px-1">{remoteOrigin}/api/mcp</code> there.
+                <code className="rounded bg-[var(--bg-subtle)] px-1">{publicEndpoint}</code> there.
               </div>
 
               <Snippet
@@ -333,13 +337,13 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
                 note="Uses mcp-remote to bridge a local HTTP endpoint. Restart the client after saving."
               />
 
-              <div className="rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2.5 text-[10px] leading-relaxed text-slate-500">
+              <div className="rounded-xl border border-[var(--border-hairline)] surface-subtle px-3 py-2.5 text-[10px] leading-relaxed text-dim">
                 <p>
-                  If the server sets <code className="text-slate-400">NIVESHLENS_MCP_TOKEN</code>, every
-                  client must send <code className="text-slate-400">Authorization: Bearer &lt;token&gt;</code>.
+                  If the server sets <code className="text-sub">NIVESHLENS_MCP_TOKEN</code>, every
+                  client must send <code className="text-sub">Authorization: Bearer &lt;token&gt;</code>.
                   For JSON configs, add it under a{" "}
-                  <code className="text-slate-400">headers</code> object beside{" "}
-                  <code className="text-slate-400">url</code>. The test above returns 401 when a token is
+                  <code className="text-sub">headers</code> object beside{" "}
+                  <code className="text-sub">url</code>. The test above returns 401 when a token is
                   required.
                 </p>
                 <p className="mt-1.5">

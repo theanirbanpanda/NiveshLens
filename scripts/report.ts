@@ -295,8 +295,7 @@ async function main() {
     unitEconomics: {
       avgQueryCostInr: number;
       queriesPerMau: number;
-      fixedInfraUsd: number;
-      usdInr: number;
+      fixedInfraInr?: number;
       tiers: Array<{ mau: number; perMauInr: number }>;
     };
   }

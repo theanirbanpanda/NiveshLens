@@ -156,6 +156,19 @@ export function computeRisk(
   const top3WeightPct = pct(sectors.slice(0, 3).reduce((s, x) => s + x.weightPct, 0));
   const topSector = sectors[0];
 
+  // Holding-level HHI: Σw² over every position in the file (ETFs included), so
+  // a single 21% position is counted as risk even when it sits in a broad
+  // sector. Verdict bands and the 0..100 score are fixed, not model-chosen.
+  const stockHhi = computed.reduce((s, h) => s + Math.pow(h.weightPct / 100, 2), 0);
+  const diversification: RiskReport["diversification"] = {
+    hhi: pct(stockHhi),
+    effectiveN: stockHhi > 0 ? Math.round((1 / stockHhi) * 100) / 100 : 0,
+    score: Math.round(Math.max(0, Math.min(1, 1 - stockHhi)) * 100),
+    verdict: stockHhi < 0.15 ? "Diversified" : stockHhi <= 0.25 ? "Balanced" : "Concentrated",
+    top5WeightPct: pct(computed.slice(0, 5).reduce((s, h) => s + h.weightPct, 0)),
+    holdingsCount: computed.length,
+  };
+
   // Individual-stock concentration, excluding ETFs, as a share of total value.
   const top2Equity = [...equity].sort((a, b) => b.currentValue - a.currentValue).slice(0, 2);
   const top2Stocks = top2Equity.map((h) => ({
@@ -412,6 +425,7 @@ export function computeRisk(
       top2StockConcentrationPct,
       top2Stocks,
     },
+    diversification,
     flags,
     stress15Pct: stressSectorDrop(sectors, equityValue, currentValue, 0.15),
     denominators: {

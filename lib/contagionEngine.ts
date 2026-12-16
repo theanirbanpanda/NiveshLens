@@ -328,22 +328,32 @@ export function computeContagion(
     const affected: ScenarioImpact[] = [];
     for (const h of enriched) {
       let net = 0;
-      let strongest: EdgeView | null = null;
+      let mixed: EdgeView | null = null;
+      const weighted: Array<{ edge: EdgeView; signed: number }> = [];
       for (const e of h.edges) {
         const edge = e as EdgeView;
         if (!factorSet.has(edge.factorId)) continue;
         if (edge.polarity === "mixed") {
-          strongest = strongest ?? edge;
+          mixed = mixed ?? edge;
           continue;
         }
         const weight = edge.exposurePct === null ? 1 : clamp01(edge.exposurePct / 100);
         const sign = edge.polarity === "positive" ? 1 : -1;
         const signed = weight * sign;
-        if (Math.abs(signed) > Math.abs(net)) strongest = edge;
+        weighted.push({ edge, signed });
         net += signed;
       }
       net = Math.max(-1, Math.min(1, net));
       if (Math.abs(net) < 1e-9) continue;
+      // The quote shown must explain the final sign, not merely the largest
+      // single edge. Otherwise offsetting exposures can display the wrong side.
+      const netSign = net > 0 ? 1 : -1;
+      const dominant =
+        weighted
+          .filter((w) => Math.sign(w.signed) === netSign)
+          .sort((a, b) => Math.abs(b.signed) - Math.abs(a.signed))[0]?.edge ??
+        weighted.sort((a, b) => Math.abs(b.signed) - Math.abs(a.signed))[0]?.edge ??
+        mixed;
       const impactInr = h.currentValue * net * (scenario.magnitudePct / 100);
       if (Math.abs(impactInr) < 0.5) continue;
       affected.push({
@@ -354,13 +364,13 @@ export function computeContagion(
         exposedInr: h.currentValue * Math.abs(net),
         impactInr,
         impactPctOfPortfolio: totalValue > 0 ? (impactInr / totalValue) * 100 : 0,
-        polarity: strongest?.polarity ?? "mixed",
-        factorId: strongest?.factorId ?? scenario.factorIds[0],
-        factorLabel: strongest?.factorLabel ?? factorLabel(scenario.factorIds[0]),
-        quote: strongest?.quote ?? "",
-        docId: strongest?.docId ?? "",
-        pageNumber: strongest?.pageNumber ?? 0,
-        basis: strongest?.basis ?? "full_position_mix_not_disclosed",
+        polarity: dominant?.polarity ?? "mixed",
+        factorId: dominant?.factorId ?? scenario.factorIds[0],
+        factorLabel: dominant?.factorLabel ?? factorLabel(scenario.factorIds[0]),
+        quote: dominant?.quote ?? "",
+        docId: dominant?.docId ?? "",
+        pageNumber: dominant?.pageNumber ?? 0,
+        basis: dominant?.basis ?? "full_position_mix_not_disclosed",
       });
     }
     const impactInr = affected.reduce((s, a) => s + a.impactInr, 0);

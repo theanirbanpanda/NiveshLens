@@ -2230,14 +2230,12 @@
   },
   "unitEconomics": {
     "asOf": "2026-12-11",
-    "usdInr": 95,
     "queriesPerMau": 60,
-    "fixedInfraUsd": 55,
     "avgQueryCostInr": 0.0381,
     "assumptions": [
       "Measured projected model cost ₹0.0381/query from this run's golden suite.",
       "60 grounded queries per monthly active user (brief + follow-ups).",
-      "Above 100 MAU: Vercel Pro $20 + Supabase Pro $25 + observability/email $10 = $55/month at ₹95/USD.",
+      "Above 100 MAU: ₹5,225/month fixed infrastructure for hosting, database and observability.",
       "ETL runs on GitHub Actions free minutes; embeddings are included in the measured query cost.",
       "Excludes salaries, payment processing and taxes."
     ],
@@ -2295,7 +2293,8 @@
         "monthlyInr": 28085,
         "perMauInr": 2.81
       }
-    ]
+    ],
+    "fixedInfraInr": 5225
   },
   "notes": [
     "Every citation is re-read from Postgres by chunk id and string-matched; the product's own verifier is not trusted.",

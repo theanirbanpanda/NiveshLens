@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { readIntelSummaries } from "@/lib/stockIntel";
 import { isDatabaseUnavailable } from "@/lib/db";
+import { loadPromiseLedger } from "@/lib/promiseLedgerStore";
+import { loadIpoAccountability } from "@/lib/ipoAccountability";
+import { buildPortfolioHealth, type HealthSurveillanceRow } from "@/lib/portfolioHealth";
 import type { Category } from "@/lib/categories";
 
 export const runtime = "nodejs";
@@ -9,14 +12,26 @@ export const dynamic = "force-dynamic";
 
 const HoldingSchema = z.object({
   symbol: z.string().min(1).max(24),
+  isin: z.string().max(20).optional(),
   sector: z.string().max(80).optional(),
   currentValue: z.number().finite().nonnegative(),
   weightPct: z.number().finite().optional(),
   isEtf: z.boolean().optional(),
 });
 
+const SurveillanceSchema = z.object({
+  symbol: z.string().min(1).max(24),
+  isin: z.string().max(20).optional(),
+  currentValue: z.number().finite().nonnegative(),
+  weightPct: z.number().finite().nonnegative(),
+  category: z.string().max(80),
+  reason: z.enum(["ASM/GSM", "T2T series", "ASM/GSM + T2T"]),
+});
+
 const BodySchema = z.object({
   holdings: z.array(HoldingSchema).min(1).max(200),
+  /** Exchange surveillance rows the analysis response already produced. */
+  surveillance: z.array(SurveillanceSchema).max(200).optional(),
 });
 
 interface ThemeStock {
@@ -184,6 +199,51 @@ export async function POST(request: Request) {
   const weightedPe =
     peWeight > 0 ? Math.round((peWeightedSum / peWeight) * 10) / 10 : null;
 
+  // Promise audit, Reg-32 proceeds and the three-bucket health classifier are
+  // read-only Postgres work. A missing table degrades one section, never the
+  // whole response, and never produces a placeholder number.
+  const ledgerHoldings = holdings
+    .filter((h) => h.isin)
+    .map((h) => ({ symbol: h.symbol.toUpperCase(), isin: (h.isin as string).toUpperCase() }));
+  const ipoHoldings = parsed.data.holdings
+    .filter((h) => h.isin)
+    .map((h) => ({
+      symbol: h.symbol.toUpperCase(),
+      isin: (h.isin as string).toUpperCase(),
+      currentValue: h.currentValue,
+    }));
+
+  const [ledgerResult, ipoResult] = await Promise.allSettled([
+    ledgerHoldings.length > 0 ? loadPromiseLedger(ledgerHoldings) : Promise.resolve(null),
+    ipoHoldings.length > 0 ? loadIpoAccountability(ipoHoldings) : Promise.resolve(null),
+  ]);
+  const ledger = ledgerResult.status === "fulfilled" ? ledgerResult.value : null;
+  const ipo = ipoResult.status === "fulfilled" ? ipoResult.value : null;
+
+  const surveillance: HealthSurveillanceRow[] = (parsed.data.surveillance ?? []).map((row) => ({
+    symbol: row.symbol.toUpperCase(),
+    isin: (row.isin ?? "").toUpperCase(),
+    currentValue: row.currentValue,
+    weightPct: row.weightPct,
+    category: row.category,
+    reason: row.reason,
+  }));
+
+  const health = buildPortfolioHealth({
+    holdings: parsed.data.holdings.map((h) => ({
+      symbol: h.symbol.toUpperCase(),
+      isin: (h.isin ?? "").toUpperCase(),
+      sector: h.sector ?? "UNCLASSIFIED",
+      currentValue: h.currentValue,
+      weightPct: weightOf(h),
+      isEtf: Boolean(h.isEtf),
+    })),
+    intel,
+    ledger,
+    ipo,
+    surveillance,
+  });
+
   return NextResponse.json(
     {
       totals: {
@@ -207,6 +267,7 @@ export async function POST(request: Request) {
         coveredValuePct:
           equityValue > 0 ? Math.round((coveredValue / equityValue) * 10000) / 100 : 0,
       },
+      health,
     },
     { headers: { "cache-control": "no-store" } },
   );

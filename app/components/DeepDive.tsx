@@ -12,6 +12,7 @@ import type {
 } from "@/lib/uiTypes";
 import { MiniStat, money } from "./ui";
 import { dateLabel, isDatabaseFailure } from "./format";
+import { TickerAvatar } from "./workspace/TickerAvatar";
 
 /**
  * Per-stock drawer: fundamentals, tone, quote-verified bullets, filings and a
@@ -143,6 +144,22 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
         .join(" · ")
     : null;
 
+  const company = brief?.document.company ?? ticker;
+
+  /**
+   * Hand the question to the portfolio Ask tab instead of running a second,
+   * drawer-scoped model call. The page switches tab, pre-fills the prompt and
+   * starts the grounded answer, so the user never types the ticker again.
+   */
+  function askAboutFlags() {
+    const prompt =
+      company.toUpperCase() === ticker.toUpperCase()
+        ? `How do these flags affect ${ticker}?`
+        : `How do these flags affect ${company} (${ticker})?`;
+    window.dispatchEvent(new CustomEvent("nivesh:ask", { detail: { question: prompt } }));
+    onClose();
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end"
@@ -153,22 +170,30 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
       <button
         aria-label="Close deep dive"
         onClick={onClose}
-        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+        className="absolute inset-0 bg-[var(--overlay)] backdrop-blur-sm"
       />
-      <div className="relative flex h-full w-full min-w-0 flex-col overflow-y-auto border-l border-white/10 bg-[#0B0F14] shadow-2xl sm:max-w-2xl">
-        <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-white/10 bg-[#0B0F14]/95 px-4 py-3 backdrop-blur sm:px-5">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-slate-100">
-              {brief ? brief.document.company : ticker}
-              {brief && <span className="ml-2 font-normal text-slate-500">{brief.document.quarter}</span>}
-            </p>
-            <p className="mt-0.5 text-[11px] text-slate-500">Deep dive · fundamentals, tone, quotes and filings</p>
+      <div className="drawer-enter relative flex h-full w-full min-w-0 flex-col overflow-y-auto border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)] sm:max-w-2xl">
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3.5 sm:px-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <TickerAvatar symbol={ticker} size="lg" />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-main">
+                {brief ? brief.document.company : ticker}
+                {brief && <span className="ml-2 font-normal text-dim">{brief.document.quarter}</span>}
+              </p>
+              <p className="mt-0.5 truncate text-[11px] text-dim">
+                {ticker} · fundamentals, tone, quotes and filings
+              </p>
+            </div>
           </div>
           <button
             onClick={onClose}
-            className="min-h-9 shrink-0 rounded-lg px-2 text-xs text-slate-400 transition hover:text-slate-100"
+            className="icon-btn shrink-0"
+            aria-label="Close deep dive"
           >
-            Close
+            <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24" aria-hidden>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
           </button>
         </div>
 
@@ -188,7 +213,7 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
               <p className="mt-1 break-words text-xs leading-relaxed opacity-90">{error}</p>
               <button
                 onClick={() => setReloadKey((k) => k + 1)}
-                className="mt-3 min-h-9 rounded-lg border border-current/30 bg-white/5 px-3 py-1.5 text-xs font-semibold transition hover:bg-white/10"
+                className="mt-3 min-h-9 rounded-lg border border-current/30 bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-semibold transition hover:bg-[var(--bg-subtle)]"
               >
                 Retry
               </button>
@@ -199,7 +224,7 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
             <div className="space-y-4">
               <div className="rounded-xl border border-amber-400/25 bg-amber-400/[0.06] px-3 py-3">
                 <p className="text-xs font-semibold text-amber-300">No quote-verified brief</p>
-                <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-400">{fallback.message}</p>
+                <p className="mt-1 break-words text-[11px] leading-relaxed text-sub">{fallback.message}</p>
               </div>
               {fallback.fundamentals && <FundamentalsBlock fundamentals={fallback.fundamentals} />}
               {fallback.announcements && fallback.announcements.length > 0 && (
@@ -215,7 +240,7 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
                   href={brief.document.sourceUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="block break-words text-[11px] text-emerald-400 underline-offset-2 hover:underline"
+                  className="block break-words text-[11px] text-sub underline-offset-2 hover:text-main hover:underline"
                 >
                   Source: {brief.document.title} · {brief.document.pages} pages
                 </a>
@@ -225,15 +250,15 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
                 <span
                   className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
                     brief.tone.label === "Constructive"
-                      ? "bg-emerald-400/10 text-emerald-300"
+                      ? "bg-[var(--bg-subtle)] text-main"
                       : brief.tone.label === "Cautious"
                         ? "bg-rose-400/10 text-rose-300"
-                        : "bg-white/5 text-slate-300"
+                        : "bg-[var(--bg-subtle)] text-sub"
                   }`}
                 >
                   {brief.tone.label}
                 </span>
-                <span className="min-w-0 break-words text-[11px] leading-relaxed text-slate-400">
+                <span className="min-w-0 break-words text-[11px] leading-relaxed text-sub">
                   {brief.tone.summary}
                 </span>
               </div>
@@ -257,7 +282,7 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
                 />
               </div>
 
-              <p className="text-[11px] leading-relaxed text-slate-500">
+              <p className="text-[11px] leading-relaxed text-dim">
                 <span className="money">{brief.totals.verified}</span> quote
                 {brief.totals.verified === 1 ? "" : "s"} verified character-for-character ·{" "}
                 <span className="money">{brief.totals.dropped}</span> rejected by the verifier ·{" "}
@@ -272,8 +297,8 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
               </p>
 
               {detailMeta && (
-                <details className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2 text-[10px] text-slate-500">
-                  <summary className="cursor-pointer select-none hover:text-slate-300">
+                <details className="surface-subtle rounded-lg px-3 py-2 text-[10px] text-dim">
+                  <summary className="cursor-pointer select-none hover:text-sub">
                     Details · provider, latency, corpus
                   </summary>
                   <p className="money mt-1 break-words">{detailMeta}</p>
@@ -284,9 +309,9 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
                 <FilingsTimeline announcements={brief.announcements} />
               )}
 
-              <div className="rounded-xl border border-white/10 bg-[#0F1520] p-4">
-                <p className="text-xs font-semibold text-slate-200">Ask this transcript</p>
-                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+              <div className="surface-card rounded-xl p-4">
+                <p className="text-xs font-semibold text-main">Ask this transcript</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-dim">
                   Factual questions only. Every answer must carry a verbatim quote; otherwise it is withheld.
                 </p>
                 <form onSubmit={submitAsk} className="mt-3 flex flex-col gap-2 sm:flex-row">
@@ -295,12 +320,12 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
                     onChange={(e) => setQuestion(e.target.value)}
                     maxLength={500}
                     placeholder="e.g. What did management say about demand?"
-                    className="min-h-11 min-w-0 flex-1 rounded-xl border border-white/10 bg-[#0B0F14] px-3 py-2 text-sm text-slate-200 outline-none transition focus:border-emerald-400/60"
+                    className="input-clean min-h-11 min-w-0 flex-1 rounded-xl px-3 py-2 text-sm"
                   />
                   <button
                     type="submit"
                     disabled={asking || question.trim().length < 3}
-                    className="min-h-11 rounded-xl bg-emerald-400 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-300 disabled:opacity-40"
+                    className="btn-primary min-h-11 rounded-xl px-5 py-2 text-sm font-semibold disabled:opacity-40"
                   >
                     {asking ? "Checking…" : "Ask"}
                   </button>
@@ -331,8 +356,8 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
                             ask.status === "not_indexed" ||
                             ask.status === "error" ||
                             ask.status === "degraded"
-                          ? "border-white/10 bg-white/5 text-slate-300"
-                          : "border-emerald-400/25 bg-emerald-400/[0.07] text-slate-100"
+                          ? "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-sub"
+                          : "border-[var(--border-hairline)] surface-subtle text-main"
                     }`}
                   >
                     {ask.status === "refused" && (
@@ -341,7 +366,7 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
                       </p>
                     )}
                     {ask.status === "insufficient" && (
-                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-sub">
                         Withheld · no verified quote
                       </p>
                     )}
@@ -375,15 +400,15 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
                           <details
                             key={`${c.pageNumber}-${i}-${activePage === c.pageNumber ? "open" : "closed"}`}
                             open={activePage === c.pageNumber}
-                            className="rounded-lg border border-white/10 bg-[#0B0F14] px-3 py-2 text-xs"
+                            className="rounded-lg surface-subtle px-3 py-2 text-xs"
                           >
-                            <summary className="flex cursor-pointer items-center justify-between gap-2 text-slate-300">
-                              <span className="text-emerald-400">[Page {c.pageNumber}] quote</span>
-                              <span className="text-[10px] text-slate-500">
+                            <summary className="flex cursor-pointer items-center justify-between gap-2 text-sub">
+                              <span className="text-sub">[Page {c.pageNumber}] quote</span>
+                              <span className="text-[10px] text-dim">
                                 {c.pageMatched ? "page verified" : `corrected from page ${c.claimedPageNumber}`}
                               </span>
                             </summary>
-                            <blockquote className="mt-2 break-words border-l-2 border-emerald-400/40 pl-3 text-[11px] italic leading-relaxed text-slate-400">
+                            <blockquote className="mt-2 break-words border-l border-[var(--border-hairline)] pl-3 text-[11px] italic leading-relaxed text-sub">
                               “{c.quote}”
                             </blockquote>
                           </details>
@@ -392,8 +417,8 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
                     )}
 
                     {(ask.provider || ask.latencyMs !== undefined) && (
-                      <details className="mt-2 text-[10px] text-slate-500">
-                        <summary className="cursor-pointer select-none hover:text-slate-300">Details</summary>
+                      <details className="mt-2 text-[10px] text-dim">
+                        <summary className="cursor-pointer select-none hover:text-sub">Details</summary>
                         <p className="money mt-1 break-words">
                           {[ask.provider, ask.latencyMs !== undefined ? `${ask.latencyMs} ms` : null]
                             .filter(Boolean)
@@ -409,6 +434,27 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
             </div>
           )}
         </div>
+
+        <div className="sticky bottom-0 z-10 mt-auto border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-3 sm:px-5">
+          <button
+            type="button"
+            onClick={askAboutFlags}
+            className="group flex w-full items-center gap-2 rounded-xl border border-[var(--emerald-edge)] bg-[var(--emerald-bg)] px-3.5 py-2.5 text-left transition hover:border-[var(--emerald-text)]"
+          >
+            <span className="text-sm text-[var(--emerald-text)]" aria-hidden>
+              ✦
+            </span>
+            <span className="min-w-0 flex-1 truncate text-xs font-medium text-main">
+              “How do these flags affect {company}?”
+            </span>
+            <span
+              className="shrink-0 text-xs text-[var(--emerald-text)] transition group-hover:translate-x-0.5"
+              aria-hidden
+            >
+              →
+            </span>
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -418,10 +464,10 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
 
 function FundamentalsBlock({ fundamentals }: { fundamentals: Fundamentals }) {
   return (
-    <section className="rounded-xl border border-white/10 bg-[#0F1520] p-4">
+    <section className="surface-card rounded-xl p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-xs font-semibold text-slate-200">Fundamentals</p>
-        <span className="text-[10px] text-slate-500">
+        <p className="text-xs font-semibold text-main">Fundamentals</p>
+        <span className="text-[10px] text-dim">
           Screener.in · latest reported {fundamentals.asOf}
         </span>
       </div>
@@ -440,35 +486,35 @@ function FundamentalsBlock({ fundamentals }: { fundamentals: Fundamentals }) {
 
       {fundamentals.quarters.length > 0 && (
         <div className="mt-4">
-          <p className="text-[11px] font-medium text-slate-400">Last four quarters</p>
+          <p className="text-[11px] font-medium text-sub">Last four quarters</p>
           <div className="mt-2 space-y-1">
             {fundamentals.quarters.map((q) => (
               <div
                 key={q.label}
-                className="grid grid-cols-[1fr_1fr_1fr] items-baseline gap-2 rounded-lg bg-white/[0.03] px-2.5 py-1.5 text-[11px]"
+                className="grid grid-cols-[1fr_1fr_1fr] items-baseline gap-2 rounded-lg surface-subtle px-2.5 py-1.5 text-[11px]"
               >
-                <span className="truncate text-slate-400">{q.label}</span>
-                <span className="money text-right text-slate-300">
+                <span className="truncate text-sub">{q.label}</span>
+                <span className="money text-right text-sub">
                   {q.salesCr !== null ? `₹${q.salesCr.toLocaleString("en-IN")} Cr` : "—"}
                 </span>
-                <span className="money text-right text-slate-400">
+                <span className="money text-right text-sub">
                   {q.opmPct !== null ? `OPM ${q.opmPct}%` : "OPM —"}
                 </span>
               </div>
             ))}
           </div>
-          <p className="mt-1 text-[10px] text-slate-500">Sales in ₹ crore; OPM is the reported operating margin.</p>
+          <p className="mt-1 text-[10px] text-dim">Sales in ₹ crore; OPM is the reported operating margin.</p>
         </div>
       )}
 
       {fundamentals.promoter && (
-        <div className="mt-4 rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2">
+        <div className="mt-4 surface-subtle rounded-lg px-3 py-2">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <p className="text-[11px] font-medium text-slate-300">Promoter holding</p>
-            <span className="money text-[11px] text-slate-200">
+            <p className="text-[11px] font-medium text-sub">Promoter holding</p>
+            <span className="money text-[11px] text-main">
               {fundamentals.promoter.latestPct.toFixed(2)}%
               {fundamentals.promoter.changeBps !== null && fundamentals.promoter.changeBps !== 0 ? (
-                <span className={fundamentals.promoter.changeBps > 0 ? "text-emerald-400" : "text-rose-400"}>
+                <span className={fundamentals.promoter.changeBps > 0 ? "text-emerald-400" : "text-[var(--rose-text)]"}>
                   {" "}
                   ({fundamentals.promoter.changeBps > 0 ? "+" : ""}
                   {fundamentals.promoter.changeBps} bps / 4Q)
@@ -476,7 +522,7 @@ function FundamentalsBlock({ fundamentals }: { fundamentals: Fundamentals }) {
               ) : null}
             </span>
           </div>
-          <p className="mt-1 break-words text-[10px] text-slate-500">
+          <p className="mt-1 break-words text-[10px] text-dim">
             {fundamentals.promoter.fourQ.map((p) => `${p.label} ${p.pct.toFixed(2)}%`).join(" · ")} ·{" "}
             {fundamentals.promoter.pledgePct === null
               ? "no pledge row reported"
@@ -493,20 +539,20 @@ function FundamentalsBlock({ fundamentals }: { fundamentals: Fundamentals }) {
 function GuidanceBlock({ growth, risk }: { growth: AgentRun; risk: AgentRun }) {
   const g = growth.guidance ?? risk.guidance;
   return (
-    <section className="rounded-xl border border-white/10 bg-[#0F1520] p-4">
-      <p className="text-xs font-semibold text-slate-200">Management guidance</p>
+    <section className="surface-card rounded-xl p-4">
+      <p className="text-xs font-semibold text-main">Management guidance</p>
       {g ? (
         <>
-          <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-300">{g.text}</p>
+          <p className="mt-1 break-words text-[11px] leading-relaxed text-sub">{g.text}</p>
           <details className="mt-2 text-[11px]">
-            <summary className="cursor-pointer text-emerald-400">[Page {g.pageNumber}] verified quote</summary>
-            <blockquote className="mt-1 break-words border-l-2 border-emerald-400/30 pl-2 italic leading-relaxed text-slate-500">
+            <summary className="cursor-pointer text-sub">[Page {g.pageNumber}] verified quote</summary>
+            <blockquote className="mt-1 break-words border-l border-[var(--border-hairline)] pl-2 italic leading-relaxed text-dim">
               “{g.quote}”
             </blockquote>
           </details>
         </>
       ) : (
-        <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+        <p className="mt-1 text-[11px] leading-relaxed text-dim">
           No explicit forward-looking outlook passed verbatim verification this quarter. Historical results are not
           relabelled as guidance.
         </p>
@@ -526,8 +572,8 @@ function CategorisedColumn({
   run: AgentRun;
   empty: string;
 }) {
-  const dot = columnTone === "good" ? "bg-emerald-400" : "bg-rose-400";
-  const titleCls = columnTone === "good" ? "text-emerald-400" : "text-rose-400";
+  const dot = columnTone === "good" ? "bg-sky-400" : "bg-rose-400";
+  const titleCls = columnTone === "good" ? "text-main" : "text-[var(--rose-text)]";
   const groups = useMemo(() => {
     const map = new Map<string, VerifiedBullet[]>();
     for (const b of run.bullets) {
@@ -540,35 +586,35 @@ function CategorisedColumn({
   }, [run.bullets]);
 
   return (
-    <div className="min-w-0 rounded-xl border border-white/10 bg-[#0F1520] p-4">
+    <div className="min-w-0 surface-card rounded-xl p-4">
       <div className="mb-2 flex items-center justify-between gap-2">
         <p className={`flex items-center gap-2 text-xs font-semibold ${titleCls}`}>
           <span className={`h-2 w-2 shrink-0 rounded-full ${dot}`} /> {title}
         </p>
-        <span className="money shrink-0 text-[10px] text-slate-500">{run.bullets.length} passed</span>
+        <span className="money shrink-0 text-[10px] text-dim">{run.bullets.length} passed</span>
       </div>
       {run.bullets.length === 0 ? (
-        <p className="text-xs leading-relaxed text-slate-500">
+        <p className="text-xs leading-relaxed text-dim">
           {run.error === "no_chunks_retrieved" ? "No source passage retrieved." : empty}
         </p>
       ) : (
         <div className="space-y-3">
           {groups.map(([category, bullets]) => (
             <div key={category} className="min-w-0">
-              <p className="mb-1.5 inline-flex rounded bg-white/5 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+              <p className="mb-1.5 inline-flex rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sub">
                 {category}
               </p>
               <ul className="space-y-2">
                 {bullets.map((b, i) => (
-                  <li key={`${b.pageNumber}-${i}`} className="min-w-0 rounded-lg bg-white/[0.03] px-3 py-2">
-                    <p className="text-xs font-semibold text-slate-200">{b.heading}</p>
-                    <p className="mt-0.5 break-words text-[11px] leading-relaxed text-slate-400">{b.claim}</p>
+                  <li key={`${b.pageNumber}-${i}`} className="min-w-0 rounded-lg surface-subtle px-3 py-2">
+                    <p className="text-xs font-semibold text-main">{b.heading}</p>
+                    <p className="mt-0.5 break-words text-[11px] leading-relaxed text-sub">{b.claim}</p>
                     <details className="mt-1 text-[11px]">
-                      <summary className="cursor-pointer select-none text-emerald-400">
+                      <summary className="cursor-pointer select-none text-sub">
                         [Page {b.pageNumber}] quote
                         {!b.pageMatched && <span className="ml-1 text-amber-300">(page corrected)</span>}
                       </summary>
-                      <blockquote className="mt-1 break-words border-l-2 border-white/10 pl-2 text-[11px] italic leading-relaxed text-slate-500">
+                      <blockquote className="mt-1 break-words border-l-2 border-[var(--border-hairline)] pl-2 text-[11px] italic leading-relaxed text-dim">
                         “{b.quote}”
                       </blockquote>
                     </details>
@@ -580,7 +626,7 @@ function CategorisedColumn({
         </div>
       )}
       {run.dropped.length > 0 && (
-        <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+        <p className="mt-2 text-[10px] leading-relaxed text-dim">
           {run.dropped.length} proposed bullet{run.dropped.length === 1 ? "" : "s"} dropped: quote not found
           verbatim in the source.
         </p>
@@ -591,32 +637,32 @@ function CategorisedColumn({
 
 function FilingsTimeline({ announcements }: { announcements: Announcement[] }) {
   return (
-    <section className="rounded-xl border border-white/10 bg-[#0F1520] p-4">
-      <p className="text-xs font-semibold text-slate-200">Recent material filings</p>
+    <section className="surface-card rounded-xl p-4">
+      <p className="text-xs font-semibold text-main">Recent material filings</p>
       <ul className="mt-2 space-y-2">
         {announcements.slice(0, 3).map((a, i) => (
-          <li key={`${a.headline}-${i}`} className="min-w-0 rounded-lg bg-white/[0.03] px-3 py-2">
+          <li key={`${a.headline}-${i}`} className="min-w-0 rounded-lg surface-subtle px-3 py-2">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <span className="text-[10px] uppercase tracking-wide text-slate-500">{dateLabel(a.date)}</span>
+              <span className="text-[10px] uppercase tracking-wide text-dim">{dateLabel(a.date)}</span>
               {a.pdfUrl && (
                 <a
                   href={a.pdfUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="text-[10px] font-medium text-emerald-400 hover:underline"
+                  className="text-[10px] font-medium text-sub hover:text-main hover:underline"
                 >
                   PDF
                 </a>
               )}
             </div>
-            <p className="mt-0.5 break-words text-[11px] leading-relaxed text-slate-300">{a.headline}</p>
+            <p className="mt-0.5 break-words text-[11px] leading-relaxed text-sub">{a.headline}</p>
             {a.summary && (
-              <p className="mt-0.5 break-words text-[10px] leading-relaxed text-slate-500">{a.summary}</p>
+              <p className="mt-0.5 break-words text-[10px] leading-relaxed text-dim">{a.summary}</p>
             )}
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-[10px] text-slate-500">
+      <p className="mt-2 text-[10px] text-dim">
         Routine filings (newspaper publication, ESOP allotments, compliance certificates) are filtered out.
       </p>
     </section>
@@ -650,17 +696,17 @@ function Feedback({ ticker, quarter }: { ticker: string; quarter: string }) {
   }
 
   return (
-    <section className="rounded-xl border border-white/10 bg-[#0F1520] p-4">
-      <p className="text-xs font-semibold text-slate-200">Was this brief useful?</p>
+    <section className="surface-card rounded-xl p-4">
+      <p className="text-xs font-semibold text-main">Was this brief useful?</p>
       {sent ? (
-        <p className="mt-1 text-[11px] text-emerald-400">Thanks — feedback stored.</p>
+        <p className="mt-1 text-[11px] text-sub">Thanks — feedback stored.</p>
       ) : (
         <>
           <div className="mt-2 flex flex-wrap gap-2">
             <button
               onClick={() => void send(true)}
               disabled={sending}
-              className="min-h-9 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-3 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-400/20 disabled:opacity-50"
+              className="min-h-9 rounded-lg bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px] font-medium text-main transition hover:bg-[var(--bg-active)] disabled:opacity-50"
             >
               Helpful
             </button>
@@ -677,7 +723,7 @@ function Feedback({ ticker, quarter }: { ticker: string; quarter: string }) {
             onChange={(e) => setNote(e.target.value)}
             maxLength={500}
             placeholder="Optional note"
-            className="mt-2 w-full min-w-0 rounded-lg border border-white/10 bg-[#0B0F14] px-2.5 py-2 text-[11px] text-slate-200 outline-none focus:border-emerald-400/60"
+            className="input-clean mt-2 w-full min-w-0 rounded-lg px-2.5 py-2 text-[11px]"
           />
           {helpful !== null && !sending && error && <p className="mt-1 text-[10px] text-rose-300">{error}</p>}
         </>
@@ -699,7 +745,7 @@ function AnswerWithPagePills({ text, onPage }: { text: string; onPage: (page: nu
             key={i}
             type="button"
             onClick={() => onPage(page)}
-            className="mx-0.5 inline-flex items-center rounded-md border border-emerald-400/30 bg-emerald-400/10 px-1.5 py-0.5 align-baseline text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-400/20"
+            className="mx-0.5 inline-flex items-center rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 align-baseline text-[11px] font-medium text-main transition hover:bg-[var(--bg-active)]"
           >
             [Page {page}]
           </button>
@@ -712,11 +758,11 @@ function AnswerWithPagePills({ text, onPage }: { text: string; onPage: (page: nu
 function BriefSkeleton() {
   return (
     <div className="space-y-3" aria-label="Loading brief">
-      <div className="h-20 animate-pulse rounded-xl bg-white/5" />
-      <div className="h-28 animate-pulse rounded-xl bg-white/5" />
+      <div className="h-20 animate-pulse rounded-xl bg-[var(--bg-subtle)]" />
+      <div className="h-28 animate-pulse rounded-xl bg-[var(--bg-subtle)]" />
       <div className="grid gap-3 lg:grid-cols-2">
         {[0, 1].map((col) => (
-          <div key={col} className="h-40 animate-pulse rounded-xl bg-white/5" />
+          <div key={col} className="h-40 animate-pulse rounded-xl bg-[var(--bg-subtle)]" />
         ))}
       </div>
     </div>

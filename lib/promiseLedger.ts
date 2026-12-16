@@ -63,6 +63,38 @@ export interface AuditVerdict {
 const HEDGE =
   /\b(approximately|roughly|about|around|broadly|aiming|aim|intend|hope|expect|would like|should|may|might|could|aspire|aspiration|target range|endeavour)\b/i;
 
+const NULL_TEXT = /^(null|undefined|n\/a|none|nan)$/i;
+
+/**
+ * Stored free-text fields occasionally carry the literal string "null" from an
+ * extractor that serialised a missing value. Treat it as absent, never as data.
+ */
+export function cleanOptionalText(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const trimmed = value.trim();
+  if (!trimmed || NULL_TEXT.test(trimmed)) return null;
+  return trimmed;
+}
+
+const AUDIT_BOILERPLATE =
+  /\b(logo:|bse limited|national stock exchange|newspaper advertisement|loss of share certificate|regd\. office|registered office|corporate office|exchange plaza|nariman point|bandra kurla|tel\b|fax\b|dear sir|sub:|please find (attached|enclosed))\b/i;
+
+/**
+ * An audit quote must carry operating or financial content. Letterheads,
+ * exchange addresses and newspaper-notice boilerplate are not evidence.
+ */
+export function isBoilerplateAuditQuote(quote: string | null | undefined): boolean {
+  const text = cleanOptionalText(quote);
+  if (!text) return true;
+  const flat = text.replace(/\s+/g, " ");
+  if (flat.length < 32) return true;
+  const markers = flat.match(new RegExp(AUDIT_BOILERPLATE.source, "gi")) ?? [];
+  if (markers.length >= 2) return true;
+  // Short quoted evidence (the UI slices to 240 chars) carrying even one
+  // letterhead/notice marker is a parser artefact, not a management claim.
+  return flat.length < 600 && markers.length > 0;
+}
+
 export function classifyCommitment(input: {
   quote: string;
   targetValueOrMilestone: string;

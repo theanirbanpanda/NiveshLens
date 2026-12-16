@@ -1,66 +1,89 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import type { ContagionResult } from "@/lib/contagionEngine";
 import type { RiskReport } from "@/lib/types";
-import type { AnalyzeResponse, ScanState } from "@/lib/uiTypes";
+import type { AnalyzeResponse, HealthResponse, ScanState, WorkspaceTab, PortfolioAnnouncement } from "@/lib/uiTypes";
 import { money } from "../ui";
 import { Badge } from "./shared";
-import { money2, pctFmt, signedMoney, tone } from "../format";
+import { TickerAvatar } from "./TickerAvatar";
+import { compactInr, money2, pctFmt, signedMoney, tone } from "../format";
+import { PortfolioHealthCard } from "./PortfolioHealthCard";
+import { AllocationCard } from "./AllocationCard";
+import { AnnouncementsPreview } from "./AnnouncementsFeed";
+import type { AnnouncementsState } from "./useAnnouncements";
 
 type Filter = "all" | "equities" | "etfs" | "flagged" | "unindexed";
+type Metric = "pnl" | "value" | "weight";
 
 const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: "all", label: "All" },
   { id: "equities", label: "Equities" },
   { id: "etfs", label: "ETFs" },
   { id: "flagged", label: "Flagged" },
-  { id: "unindexed", label: "Unindexed" },
+  { id: "unindexed", label: "Not scanned" },
 ];
 
-type AlertRow = {
-  severity: "high" | "watch" | "info";
-  label: string;
-  text: string;
-};
+const METRICS: Array<{ id: Metric; label: string }> = [
+  { id: "pnl", label: "Overall P&L" },
+  { id: "value", label: "Value" },
+  { id: "weight", label: "Weight" },
+];
 
 type SurveillanceRow = NonNullable<RiskReport["surveillance"]>["rows"][number];
 
-function buildAlerts(risk: RiskReport): AlertRow[] {
-  const out: AlertRow[] = [];
+const TILE_TONE = {
+  emerald: "text-[var(--emerald-text)]",
+  rose: "text-[var(--rose-text)]",
+  amber: "text-[var(--amber-text)]",
+  slate: "text-main",
+} as const;
 
-  for (const row of (risk.surveillance?.rows ?? []).slice(0, 2)) {
-    out.push({
-      severity: "high",
-      label: row.reason,
-      text: `${row.symbol} · ${money.format(row.currentValue)} (${row.weightPct.toFixed(2)}%) · ${row.category}`,
-    });
+function VerdictTile({
+  label,
+  metric,
+  detail,
+  tint = "slate",
+  onClick,
+}: {
+  label: string;
+  metric: string;
+  detail: string;
+  tint?: keyof typeof TILE_TONE;
+  onClick?: () => void;
+}) {
+  const body = (
+    <>
+      <div className="flex w-full items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-dim">{label}</span>
+        {onClick && <span className="text-[11px] text-dim transition group-hover:text-main">→</span>}
+      </div>
+      <p className={`money mt-2 break-words text-[17px] font-semibold leading-tight tracking-tight ${TILE_TONE[tint]}`}>
+        {metric}
+      </p>
+      <p className="mt-1 break-words text-[11px] leading-relaxed text-sub">{detail}</p>
+    </>
+  );
+
+  if (!onClick) {
+    return <div className="surface-card flex min-w-0 flex-col rounded-2xl p-4">{body}</div>;
   }
-
-  const needs = risk.triage.find((t) => t.bucket === "Needs Attention");
-  for (const item of needs?.items.slice(0, 2) ?? []) {
-    out.push({ severity: "high", label: "Needs attention", text: item });
-  }
-
-  const watch = risk.triage.find((t) => t.bucket === "Watch Closely");
-  for (const item of watch?.items.slice(0, 2) ?? []) {
-    out.push({ severity: "watch", label: "Watch closely", text: item });
-  }
-
-  for (const flag of risk.flags.filter((f) => f.severity !== "info").slice(0, 2)) {
-    out.push({ severity: flag.severity, label: "Flag", text: flag.message });
-  }
-
-  const seen = new Set<string>();
-  return out
-    .filter((row) => {
-      const key = row.text.toLowerCase();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .slice(0, 4);
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="surface-card card-lift group flex min-w-0 flex-col rounded-2xl p-4 text-left"
+    >
+      {body}
+    </button>
+  );
 }
 
+/**
+ * Overview in sixty seconds: a four-tile verdict strip, portfolio health beside
+ * allocation, then the holdings table. Detail lives one level down — in the
+ * flag disclosure, the drawer or the management tab — never on the first screen.
+ */
 export function OverviewTab({
   data,
   scan,
@@ -68,6 +91,15 @@ export function OverviewTab({
   scanning,
   onScan,
   onOpen,
+  onNavigate,
+  health,
+  healthLoading,
+  taxSavings,
+  contagion,
+  contagionLoading,
+  announcements,
+  onViewAnnouncements,
+  onAskAnnouncement,
 }: {
   data: AnalyzeResponse;
   scan: Record<string, ScanState>;
@@ -75,10 +107,21 @@ export function OverviewTab({
   scanning: boolean;
   onScan: (ticker: string) => void;
   onOpen: (ticker: string) => void;
+  onNavigate: (tab: WorkspaceTab) => void;
+  health: HealthResponse | null;
+  healthLoading: boolean;
+  taxSavings: number;
+  contagion: ContagionResult | null;
+  contagionLoading: boolean;
+  announcements: AnnouncementsState;
+  onViewAnnouncements: () => void;
+  onAskAnnouncement: (item: PortfolioAnnouncement) => void;
 }) {
-  const { holdings, risk, meta } = data;
+  const { holdings, risk } = data;
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
+  const [metric, setMetric] = useState<Metric>("weight");
+  const [showAll, setShowAll] = useState(false);
 
   const surveillance = useMemo(() => {
     const map = new Map<string, SurveillanceRow>();
@@ -86,256 +129,273 @@ export function OverviewTab({
     return map;
   }, [risk.surveillance]);
 
-  const alerts = useMemo(() => buildAlerts(risk), [risk]);
+  const profitCount = useMemo(() => holdings.filter((h) => h.pnl > 0).length, [holdings]);
+  const lossCount = useMemo(() => holdings.filter((h) => h.pnl < 0).length, [holdings]);
 
   const rows = useMemo(() => {
     const q = query.trim().toUpperCase();
-    return holdings.filter((h) => {
-      if (q && !h.symbol.toUpperCase().includes(q) && !h.sector.toUpperCase().includes(q)) return false;
-      switch (filter) {
-        case "equities":
-          return !h.isEtf;
-        case "etfs":
-          return h.isEtf;
-        case "flagged":
-          return surveillance.has(h.symbol.toUpperCase());
-        case "unindexed":
-          return !h.isEtf && !h.indexed && !newlyIndexed.has(h.symbol);
-        default:
-          return true;
-      }
-    });
-  }, [holdings, filter, query, surveillance, newlyIndexed]);
+    const metricValue = (h: AnalyzeResponse["holdings"][number]) =>
+      metric === "pnl" ? h.pnl : metric === "value" ? h.currentValue : h.weightPct;
+    return holdings
+      .filter((h) => {
+        if (q && !h.symbol.toUpperCase().includes(q) && !h.sector.toUpperCase().includes(q)) return false;
+        switch (filter) {
+          case "equities":
+            return !h.isEtf;
+          case "etfs":
+            return h.isEtf;
+          case "flagged":
+            return surveillance.has(h.symbol.toUpperCase());
+          case "unindexed":
+            return !h.isEtf && !h.indexed && !newlyIndexed.has(h.symbol);
+          default:
+            return true;
+        }
+      })
+      .sort((a, b) => metricValue(b) - metricValue(a));
+  }, [holdings, filter, query, metric, surveillance, newlyIndexed]);
+
+  const expanded = showAll || Boolean(query.trim()) || filter !== "all";
+  const visible = expanded ? rows : rows.slice(0, 6);
+
+  const diversification = risk.diversification;
+  const concentrationTint =
+    diversification.verdict === "Concentrated"
+      ? "rose"
+      : diversification.verdict === "Balanced"
+        ? "amber"
+        : "emerald";
 
   return (
-    <div className="space-y-4">
-      {alerts.length > 0 && (
-        <section className="rounded-2xl border border-white/10 bg-[#121821] p-3.5 sm:p-4">
-          <div className="flex items-baseline justify-between gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Priority alerts</h2>
-            <span className="text-[10px] text-slate-500">Deterministic · highest severity first</span>
-          </div>
-          <ul className="mt-2 divide-y divide-white/5">
-            {alerts.map((a) => (
-              <li key={`${a.label}-${a.text}`} className="flex min-w-0 items-start gap-2 py-1.5">
-                <span
-                  className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
-                    a.severity === "high"
-                      ? "bg-rose-400/10 text-rose-300"
-                      : a.severity === "watch"
-                        ? "bg-amber-400/10 text-amber-300"
-                        : "bg-white/5 text-slate-400"
-                  }`}
-                >
-                  {a.label}
-                </span>
-                <span className="min-w-0 break-words text-[11px] leading-relaxed text-slate-300">{a.text}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      <section>
-        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-1">
-          <h2 className="text-sm font-semibold text-slate-100">Holdings</h2>
-          <span className="text-[11px] text-slate-500">
-            {rows.length} of {holdings.length} shown
-          </span>
-        </div>
-
-        <div className="no-print mb-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div className="flex min-w-0 flex-wrap gap-1" role="group" aria-label="Filter holdings">
-            {FILTERS.map((f) => (
-              <button
-                key={f.id}
-                onClick={() => setFilter(f.id)}
-                aria-pressed={filter === f.id}
-                className={`min-h-8 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                  filter === f.id
-                    ? "bg-emerald-400 text-slate-950"
-                    : "border border-white/10 bg-white/5 text-slate-300 hover:text-slate-100"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search ticker or sector"
-            aria-label="Search holdings"
-            className="min-h-8 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0B0F14] px-2.5 py-1 text-[11px] text-slate-200 outline-none transition focus:border-emerald-400/60"
-          />
-        </div>
-
-        <div className="md:overflow-hidden md:rounded-2xl md:border md:border-white/10 md:bg-[#121821]">
-          <div className="hidden grid-cols-[1.7fr_0.9fr_1.1fr_0.7fr_auto] gap-3 border-b border-white/10 px-4 py-2.5 text-[11px] font-medium uppercase tracking-wide text-slate-500 md:grid">
-            <span>Holding</span>
-            <span className="text-right">Value</span>
-            <span className="text-right">P&amp;L</span>
-            <span className="text-right">Weight</span>
-            <span className="w-28 text-right">Action</span>
-          </div>
-
-          {rows.length === 0 ? (
-            <p className="px-4 py-6 text-center text-xs text-slate-500">
-              No holding matches this filter. Clear the search or switch the filter.
-            </p>
-          ) : (
-            <ul className="space-y-2.5 md:space-y-0 md:divide-y md:divide-white/10">
-              {rows.map((h) => {
-                const key = h.symbol.toUpperCase();
-                const surv = surveillance.get(key);
-                const state = scan[h.symbol] ?? undefined;
-                const isIndexed = h.indexed || newlyIndexed.has(h.symbol) || state === "indexed";
-                return (
-                  <li
-                    key={h.symbol}
-                    className="rounded-2xl border border-white/10 bg-[#121821] p-3.5 md:rounded-none md:border-0 md:p-0"
-                  >
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-2 md:grid-cols-[1.7fr_0.9fr_1.1fr_0.7fr_auto] md:items-center md:px-4 md:py-2.5">
-                      <div className="col-span-2 min-w-0 md:col-span-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-xs font-semibold text-slate-100">{h.symbol}</span>
-                          {h.isEtf && <Badge tone="etf">ETF</Badge>}
-                          {surv && (surv.reason === "T2T series" ? (
-                            <Badge tone="t2t">T2T</Badge>
-                          ) : (
-                            <Badge tone="asm">ASM</Badge>
-                          ))}
-                          {!h.isEtf &&
-                            (isIndexed ? (
-                              <Badge tone="indexed">Indexed</Badge>
-                            ) : state === "scanning" || state === "queued" ? (
-                              <Badge tone="scan">Scanning</Badge>
-                            ) : state === "no_filing" ? (
-                              <Badge tone="unindexed">No filing</Badge>
-                            ) : state === "failed" ? (
-                              <Badge tone="unindexed">Scan failed</Badge>
-                            ) : (
-                              <Badge tone="neutral">Not indexed</Badge>
-                            ))}
-                        </div>
-                        <p className="mt-0.5 break-words text-[11px] text-slate-500">
-                          <span className="uppercase tracking-wide">{h.sector}</span> · {h.qty} qty · avg{" "}
-                          <span className="money">{money2.format(h.avgPrice)}</span>
-                        </p>
-                      </div>
-
-                      <div className="min-w-0 text-[11px] md:text-right">
-                        <span className="block text-[10px] uppercase tracking-wide text-slate-500 md:hidden">
-                          Value
-                        </span>
-                        <span className="money text-slate-300">{money.format(h.currentValue)}</span>
-                        <span className="money block text-[10px] text-slate-500">
-                          {h.weightPct.toFixed(2)}%
-                        </span>
-                      </div>
-
-                      <div className={`min-w-0 text-[11px] md:text-right ${tone(h.pnl)}`}>
-                        <span className="block text-[10px] uppercase tracking-wide text-slate-500 md:hidden">
-                          P&amp;L
-                        </span>
-                        <span className="money">{signedMoney(h.pnl, money)}</span>
-                        <span className="money block text-[10px]">({pctFmt(h.pnlPct)})</span>
-                      </div>
-
-                      <div className="hidden min-w-0 text-[11px] md:block md:text-right">
-                        <span className="money text-slate-300">{h.weightPct.toFixed(2)}%</span>
-                      </div>
-
-                      <div className="col-span-2 mt-0.5 md:col-span-1 md:mt-0 md:w-28 md:text-right">
-                        {h.isEtf ? (
-                          <span className="text-[10px] text-slate-500">No earnings call</span>
-                        ) : isIndexed ? (
-                          <button
-                            onClick={() => onOpen(h.symbol)}
-                            className="min-h-9 w-full rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-emerald-400/40 hover:text-emerald-300 md:w-auto"
-                          >
-                            Deep Dive →
-                          </button>
-                        ) : state === "scanning" || state === "queued" ? (
-                          <span className="text-[10px] text-emerald-300/80">Scanning…</span>
-                        ) : state === "no_filing" ? (
-                          <span className="text-[10px] text-amber-300/80">No filing found</span>
-                        ) : state === "failed" ? (
-                          <span className="text-[10px] text-rose-300/80">Scan failed</span>
-                        ) : (
-                          <button
-                            onClick={() => onScan(h.symbol)}
-                            disabled={scanning}
-                            className="min-h-9 w-full rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-400/20 disabled:opacity-50 md:w-auto"
-                          >
-                            Scan
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-
-        {meta.warnings.length > 0 && (
-          <ul className="mt-2 space-y-1 text-[11px] leading-relaxed text-amber-300/90">
-            {meta.warnings.map((w) => (
-              <li key={w} className="break-words">
-                {w}
-              </li>
-            ))}
-          </ul>
-        )}
+    <div className="space-y-5">
+      <section className="no-print grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="Portfolio verdict">
+        <VerdictTile
+          label="Value & P&L"
+          metric={compactInr(risk.totals.currentValue)}
+          detail={`${profitCount} in profit · ${lossCount} in loss`}
+          tint={risk.totals.pnl > 0 ? "emerald" : risk.totals.pnl < 0 ? "rose" : "slate"}
+        />
+        <VerdictTile
+          label="Portfolio health"
+          metric={health ? `${health.counts.red} red · ${health.counts.green} green` : "Reading filings…"}
+          detail={
+            health
+              ? `${health.counts.watch} watchouts across ${health.coverage.indexedHoldings}/${health.coverage.equityHoldings} indexed holdings`
+              : "Classifying verified concall flags."
+          }
+          tint={health && health.counts.red > 0 ? "rose" : "slate"}
+          onClick={() =>
+            document.getElementById("portfolio-health")?.scrollIntoView({ behavior: "smooth", block: "start" })
+          }
+        />
+        <VerdictTile
+          label="Concentration"
+          metric={`${diversification.verdict} · ${diversification.score}/100`}
+          detail={`Top 5 hold ${diversification.top5WeightPct.toFixed(1)}% · Effective N: ${diversification.effectiveN.toFixed(1)}`}
+          tint={concentrationTint}
+        />
+        <VerdictTile
+          label="Tax-loss window"
+          metric={compactInr(taxSavings)}
+          detail="Harvestable STCG saving before 31 Mar."
+          tint="emerald"
+          onClick={() => onNavigate("tax")}
+        />
       </section>
 
-      <WealthDrivers risk={risk} />
-    </div>
-  );
-}
+      <section className="grid gap-4 lg:grid-cols-2">
+        <PortfolioHealthCard
+          id="portfolio-health"
+          health={health}
+          loading={healthLoading}
+          onOpen={onOpen}
+          onViewAll={() => onNavigate("ipo")}
+        />
+        <AllocationCard
+          risk={risk}
+          contagion={contagion}
+          contagionLoading={contagionLoading}
+          totalValue={risk.totals.currentValue}
+          holdingsCount={holdings.length}
+          onNavigate={() => onNavigate("risks")}
+        />
+      </section>
 
-function WealthDrivers({ risk }: { risk: RiskReport }) {
-  return (
-    <details className="group rounded-2xl border border-white/10 bg-[#121821] p-3.5 sm:p-4">
-      <summary className="flex cursor-pointer select-none flex-wrap items-baseline justify-between gap-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
-        <span>Wealth drivers vs sub-2% noise</span>
-        <span className="text-[10px] font-normal normal-case tracking-normal text-slate-500">
-          {risk.wealthDrivers.top.length} driver{risk.wealthDrivers.top.length === 1 ? "" : "s"} ·{" "}
-          {risk.wealthDrivers.noise.length} under 2% · expand
-        </span>
-      </summary>
-      <p className="mt-2 text-[10px] text-slate-500">Absolute P&amp;L contribution, not a forecast.</p>
-      <div className="mt-2 grid gap-2 sm:grid-cols-3">
-        {risk.wealthDrivers.top.map((d) => (
-          <div key={d.symbol} className="min-w-0 rounded-xl border border-white/10 bg-[#0B0F14] px-3 py-2">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="truncate text-xs font-semibold text-slate-200">{d.symbol}</span>
-              <span className={`money shrink-0 text-[11px] ${tone(d.pnl)}`}>{signedMoney(d.pnl, money)}</span>
-            </div>
-            <p className="money mt-0.5 text-[10px] text-slate-500">
-              {d.contributionPct.toFixed(1)}% of absolute P&amp;L · {d.weightPct.toFixed(1)}% weight
+      <AnnouncementsPreview
+        state={announcements}
+        onViewAll={onViewAnnouncements}
+        onAsk={onAskAnnouncement}
+      />
+
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-main">Holdings</h2>
+            <p className="mt-0.5 text-[11px] text-dim">
+              {expanded ? `${rows.length} of ${holdings.length} shown` : `Top 6 by ${metric === "pnl" ? "P&L" : metric}`}
             </p>
           </div>
-        ))}
-      </div>
-      <p className="mt-2 break-words text-[11px] leading-relaxed text-slate-500">
-        {risk.wealthDrivers.note}
-        {risk.wealthDrivers.noise.length > 0
-          ? ` ${risk.wealthDrivers.noise.length} holding${risk.wealthDrivers.noise.length === 1 ? "" : "s"} sit under 2% (${risk.wealthDrivers.noise
-              .slice(0, 4)
-              .map((n) => n.symbol)
-              .join(", ")}${risk.wealthDrivers.noise.length > 4 ? "…" : ""}).`
-          : ""}
-      </p>
-      <p className="money mt-2 break-words border-t border-white/10 pt-2 text-[10px] leading-relaxed text-slate-500">
-        HHI {risk.concentration.hhi.toFixed(3)} ({risk.concentration.band}) · top sector{" "}
-        {risk.concentration.topSector} {risk.concentration.topSectorWeightPct.toFixed(1)}% · top-2 stocks{" "}
-        {risk.concentration.top2StockConcentrationPct.toFixed(1)}% · a −15% move in{" "}
-        {risk.stress15Pct.worstSector} costs {money.format(risk.stress15Pct.lossInr)} (
-        {risk.stress15Pct.lossPctOfPortfolio.toFixed(2)}% of total)
-      </p>
-    </details>
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-sub transition hover:bg-[var(--bg-hover)] hover:text-main"
+          >
+            {showAll ? "Show less" : `View all (${holdings.length}) →`}
+          </button>
+        </div>
+
+        <div className="surface-card overflow-hidden rounded-2xl">
+          <div className="no-print flex flex-col gap-3 border-b border-[var(--border-hairline)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label="Filter holdings">
+              {FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFilter(f.id)}
+                  aria-pressed={filter === f.id}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                    filter === f.id ? "tint-neutral" : "text-sub hover:bg-[var(--bg-hover)] hover:text-main"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="flex items-center gap-0.5 rounded-full bg-[var(--bg-subtle)] p-0.5" role="group" aria-label="Sort holdings by">
+                {METRICS.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setMetric(m.id)}
+                    aria-pressed={metric === m.id}
+                    className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
+                      metric === m.id ? "bg-[var(--bg-surface)] text-main shadow-[var(--shadow-card)]" : "text-sub hover:text-main"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative min-w-0 sm:w-44">
+                <svg
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-dim"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  viewBox="0 0 24 24"
+                  aria-hidden
+                >
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+                </svg>
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search holdings…"
+                  aria-label="Search holdings"
+                  className="input-clean w-full rounded-xl py-1.5 pl-8 pr-3 text-[11px]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            {visible.length === 0 ? (
+              <p className="px-5 py-10 text-center text-xs text-dim">
+                No holding matches this filter. Clear the search or switch the filter.
+              </p>
+            ) : (
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-[var(--border-hairline)] text-[10px] font-medium uppercase tracking-wider text-dim">
+                    <th className="py-2.5 pl-4 pr-3 sm:pl-5">Company</th>
+                    <th className={`hidden px-3 py-2.5 text-right sm:table-cell ${metric === "value" ? "text-main" : ""}`}>
+                      Value
+                    </th>
+                    <th className={`px-3 py-2.5 text-right ${metric === "pnl" ? "text-main" : ""}`}>Return</th>
+                    <th className={`px-3 py-2.5 text-right ${metric === "weight" ? "text-main" : ""}`}>
+                      Weight
+                    </th>
+                    <th className="w-16 py-2.5 pl-2 pr-4 sm:pr-5" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-hairline)]">
+                  {visible.map((h) => {
+                    const key = h.symbol.toUpperCase();
+                    const surv = surveillance.get(key);
+                    const state = scan[h.symbol] ?? undefined;
+                    const isIndexed = h.indexed || newlyIndexed.has(h.symbol) || state === "indexed";
+                    const openable = isIndexed && !h.isEtf;
+                    return (
+                      <tr
+                        key={h.symbol}
+                        onClick={openable ? () => onOpen(h.symbol) : undefined}
+                        className={`row-item group ${openable ? "cursor-pointer" : ""}`}
+                      >
+                        <td className="min-w-0 py-2.5 pl-4 pr-3 sm:pl-5">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <TickerAvatar symbol={h.symbol} />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-semibold text-main">{h.symbol}</span>
+                                {h.isEtf && <Badge tone="etf">ETF</Badge>}
+                                {surv &&
+                                  (surv.reason === "T2T series" ? (
+                                    <Badge tone="t2t">T2T</Badge>
+                                  ) : (
+                                    <Badge tone="asm">ASM</Badge>
+                                  ))}
+                              </div>
+                              <p className="mt-0.5 hidden truncate text-[10px] text-dim sm:block">
+                                <span className="uppercase tracking-wide">{h.sector}</span>
+                                <span> · avg {money2.format(h.avgPrice)}</span>
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className={`money hidden whitespace-nowrap px-3 py-2.5 text-right text-xs sm:table-cell ${metric === "value" ? "font-medium text-main" : "text-sub"}`}>
+                          {compactInr(h.currentValue)}
+                        </td>
+                        <td className={`whitespace-nowrap px-3 py-2.5 text-right text-xs ${tone(h.pnl)}`}>
+                          <span className="money block">{signedMoney(h.pnl, money)}</span>
+                          <span className="money block text-[10px] opacity-80">{pctFmt(h.pnlPct)}</span>
+                        </td>
+                        <td className={`money whitespace-nowrap px-3 py-2.5 text-right text-xs ${metric === "weight" ? "font-medium text-main" : "text-sub"}`}>
+                          {h.weightPct.toFixed(1)}%
+                        </td>
+                        <td className="whitespace-nowrap py-2.5 pl-2 pr-4 text-right sm:pr-5">
+                          {h.isEtf ? (
+                            <span className="text-[10px] text-dim">—</span>
+                          ) : openable ? (
+                            <span className="text-[11px] text-dim transition group-hover:text-main">Brief ›</span>
+                          ) : state === "scanning" || state === "queued" ? (
+                            <span className="text-[10px] text-dim">Scanning…</span>
+                          ) : state === "no_filing" ? (
+                            <span className="text-[10px] text-dim">No filing</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onScan(h.symbol);
+                              }}
+                              disabled={scanning}
+                              className="rounded-lg px-1.5 py-1 text-[10px] font-medium text-dim transition hover:bg-[var(--bg-hover)] hover:text-main disabled:opacity-50"
+                              title={`Scan ${h.symbol} for an earnings call`}
+                            >
+                              {state === "failed" ? "Retry" : "Scan"}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }

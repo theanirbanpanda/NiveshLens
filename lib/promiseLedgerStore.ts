@@ -1,5 +1,11 @@
 import { query } from "./db";
-import { AUDIT_STATUS_LABEL, type AuditStatus, type PromiseRecord } from "./promiseLedger";
+import {
+  AUDIT_STATUS_LABEL,
+  cleanOptionalText,
+  isBoilerplateAuditQuote,
+  type AuditStatus,
+  type PromiseRecord,
+} from "./promiseLedger";
 
 interface PromiseRow {
   id: string;
@@ -76,24 +82,25 @@ export async function loadPromiseLedger(
 
   const byIsin = new Map<string, PromiseRecord[]>();
   for (const r of rows) {
+    const auditQuote = isBoilerplateAuditQuote(r.audit_evidence_quote) ? null : r.audit_evidence_quote;
     const record: PromiseRecord = {
       id: r.id,
       isin: r.isin,
       fiscalPeriod: r.fiscal_period,
       filingDate: r.filing_date,
       commitmentType: r.commitment_type,
-      metric: r.metric,
-      targetValueOrMilestone: r.target_value_or_milestone,
-      targetPeriod: r.target_period,
-      speaker: r.speaker,
-      verbatimQuote: r.verbatim_quote,
+      metric: cleanOptionalText(r.metric) ?? "Unspecified metric",
+      targetValueOrMilestone: cleanOptionalText(r.target_value_or_milestone) ?? "Not stated",
+      targetPeriod: cleanOptionalText(r.target_period),
+      speaker: cleanOptionalText(r.speaker),
+      verbatimQuote: cleanOptionalText(r.verbatim_quote) ?? "",
       docId: r.doc_id,
       pageNumber: Number(r.page_number),
       auditStatus: r.audit_status,
       auditDeltaPct: r.audit_delta_pct === null ? null : Number(r.audit_delta_pct),
-      auditEvidenceQuote: r.audit_evidence_quote,
-      auditEvidenceDocId: r.audit_evidence_doc_id,
-      auditEvidencePageNumber: r.audit_evidence_page_number,
+      auditEvidenceQuote: auditQuote,
+      auditEvidenceDocId: auditQuote === null ? null : r.audit_evidence_doc_id,
+      auditEvidencePageNumber: auditQuote === null ? null : r.audit_evidence_page_number,
     };
     const list = byIsin.get(r.isin) ?? [];
     list.push(record);

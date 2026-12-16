@@ -92,6 +92,7 @@ ${MACRO_FACTORS.map((f) => `   - ${f}: ${MACRO_FACTOR_LABELS[f]}`).join("\n")}
 2. "polarity" is the sign of the business impact when that factor moves in its adverse direction (a capex slowdown, an export/tariff shock, a credit tightening, a crude spike, a bullion correction):
    - "positive" = the business benefits from that stress (e.g. an upstream crude producer when crude spikes).
    - "negative" = the business loses from that stress (e.g. a crude input-cost taker when crude spikes, a gold ETF when bullion corrects).
+   - For demand/growth factors (India capex, telecom/digital/AI, credit growth, exports), the adverse direction is a FALL in that demand. A company whose revenue grows with capex or digital demand is "negative", not "positive". Use "positive" only for a counter-cyclical beneficiary of the fall.
    - "mixed" = management explicitly describes both directions.
 3. "exposure_pct_if_disclosed" is allowed ONLY when management states a quantified revenue/cost/customer mix (e.g. "35% of revenue from exports"). Otherwise null. Never estimate.
 4. "severity": 3 = core economic driver named by management; 2 = material but secondary; 1 = passing mention.

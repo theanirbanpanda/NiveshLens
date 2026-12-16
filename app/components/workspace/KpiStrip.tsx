@@ -4,13 +4,15 @@ import type { RiskReport } from "@/lib/types";
 import type { TaxSummary } from "@/lib/taxEngine";
 import type { LockinSummary } from "@/lib/reg32Lockin";
 import { money } from "../ui";
-import { Kpi } from "./shared";
-import { pctFmt, signedMoney, tone } from "../format";
+import { pctFmt, signedMoney } from "../format";
 
 /**
- * Four money signals, in the order a retail investor usually needs them:
- * what the portfolio is worth, what it has made, what is exposed to exchange
- * or lock-in risk, and what tax can still be salvaged this financial year.
+ * The top valuation strip.
+ *
+ * One calm card instead of four competing boxes: the portfolio value and its
+ * return lead, while risk, tax and IPO exposure sit in a quiet right column
+ * separated by a hairline. Every figure is still the exact deterministic
+ * output of the engines.
  */
 export function KpiStrip({
   risk,
@@ -29,66 +31,81 @@ export function KpiStrip({
   const survAlert = surv ? (flaggedPct >= 10 ? "rose" : flaggedInr > 0 ? "amber" : null) : null;
   const unlock = ipoOverhang?.upcoming90;
   const pe = risk.portfolioPe;
+  const positive = risk.totals.pnl >= 0;
 
   return (
-    <section className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4" aria-label="Portfolio signals">
-      <Kpi label="Portfolio value & cost">
-        <p className="money text-lg font-semibold tracking-tight text-slate-100 sm:text-2xl">
-          {money.format(risk.totals.currentValue)}
-        </p>
-        <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-          <span className="money">{money.format(risk.totals.invested)}</span> invested ·{" "}
-          <span className="money">{risk.totals.holdingsCount}</span> holdings
-        </p>
-      </Kpi>
+    <section className="surface-card rounded-2xl p-5 sm:p-6" aria-label="Portfolio signals">
+      <div className="grid gap-6 lg:grid-cols-[1.15fr_1fr] lg:items-center lg:gap-8">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-dim">Portfolio value</p>
+          <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-2">
+            <span className="money text-3xl font-semibold tracking-tight text-main sm:text-4xl">
+              {money.format(risk.totals.currentValue)}
+            </span>
+            <span
+              className={`money rounded-full px-2.5 py-1 text-xs font-medium ${positive ? "tint-emerald" : "tint-rose"}`}
+            >
+              {signedMoney(risk.totals.pnl, money)} ({pctFmt(risk.totals.pnlPct)})
+            </span>
+          </div>
+          <p className="mt-2 text-xs text-dim">
+            Invested <span className="money font-medium text-sub">{money.format(risk.totals.invested)}</span> ·{" "}
+            <span className="money">{risk.totals.holdingsCount}</span> holdings
+          </p>
+          <p className="money mt-1 truncate text-xs text-dim">
+            {pe.pe !== null
+              ? `Weighted P/E ${pe.pe.toFixed(1)}x · ${pe.coveredWeightPct.toFixed(0)}% of value covered`
+              : `Weighted P/E unavailable · ${pe.coveredWeightPct.toFixed(0)}% of value covered`}
+          </p>
+        </div>
 
-      <Kpi label="Unrealized P&L">
-        <p className={`money text-lg font-semibold tracking-tight sm:text-2xl ${tone(risk.totals.pnl)}`}>
-          {signedMoney(risk.totals.pnl, money)}
-        </p>
-        <p className={`money mt-1 text-[11px] font-medium ${tone(risk.totals.pnl)}`}>
-          {pctFmt(risk.totals.pnlPct)} on cost
-        </p>
-        <p className="money mt-0.5 truncate text-[10px] text-slate-500">
-          {pe.pe !== null
-            ? `P/E ${pe.pe.toFixed(1)}x · ${pe.coveredWeightPct.toFixed(0)}% covered`
-            : `P/E — · ${pe.coveredWeightPct.toFixed(0)}% covered`}
-        </p>
-      </Kpi>
+        <div className="grid grid-cols-2 gap-x-5 gap-y-4 sm:grid-cols-3 lg:border-l lg:border-[var(--border-hairline)] lg:pl-8">
+          <div className="min-w-0">
+            <p className="text-[10px] font-medium uppercase tracking-wide text-dim">Risk exposure</p>
+            <p
+              className={`money mt-1 truncate text-base font-semibold sm:text-lg ${
+                surv && flaggedInr > 0 ? (survAlert === "rose" ? "text-[var(--rose-text)]" : "text-[var(--amber-text)]") : "text-main"
+              }`}
+            >
+              {surv ? money.format(flaggedInr) : "—"}
+            </p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-dim">
+              {surv
+                ? `${flaggedPct.toFixed(2)}% in ASM/GSM + T2T (${surv.rows.length})`
+                : "Instrument master unavailable"}
+            </p>
+          </div>
 
-      <Kpi label="Key risk exposure" alert={survAlert}>
-        <p
-          className={`money text-lg font-semibold tracking-tight sm:text-2xl ${
-            surv && flaggedInr > 0 ? (survAlert === "rose" ? "text-rose-300" : "text-amber-300") : "text-slate-100"
-          }`}
-        >
-          {surv ? money.format(flaggedInr) : "—"}
-        </p>
-        <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-          {surv
-            ? `${flaggedPct.toFixed(2)}% in ASM/GSM + T2T (${surv.rows.length} holding${surv.rows.length === 1 ? "" : "s"})`
-            : "Instrument master unavailable"}
-        </p>
-        <p className="money mt-0.5 truncate text-[10px] text-slate-500">
-          {unlock && unlock.count > 0
-            ? `${money.format(unlock.valueInr)} · ${unlock.pctOfPortfolio.toFixed(2)}% IPO unlock ≤90d`
-            : ipoLoading
-              ? "Loading IPO lock-ins…"
-              : "No IPO unlock in 90 days"}
-        </p>
-      </Kpi>
+          <div className="min-w-0">
+            <p className="text-[10px] font-medium uppercase tracking-wide text-dim">Tax window</p>
+            <p className="money mt-1 truncate text-base font-semibold text-[var(--emerald-text)] sm:text-lg">
+              {money.format(tax.netTaxSavingsInr)}
+            </p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-dim">
+              Harvestable saving before <span className="money">31 Mar</span>
+            </p>
+          </div>
 
-      <Kpi label="FY26–27 tax-loss window">
-        <p className="money text-lg font-semibold tracking-tight text-emerald-300 sm:text-2xl">
-          {money.format(tax.netTaxSavingsInr)}
-        </p>
-        <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-          Harvestable STCG saving before <span className="money">31 Mar</span>
-        </p>
-        <p className="money mt-0.5 truncate text-[10px] text-slate-500">
-          STCG {money.format(tax.grossStcgGainsInr)} · losses {money.format(tax.harvestableStLossInr)}
-        </p>
-      </Kpi>
+          <div className="col-span-2 min-w-0 sm:col-span-1">
+            <p className="text-[10px] font-medium uppercase tracking-wide text-dim">IPO unlock ≤90d</p>
+            <p className="money mt-1 truncate text-base font-semibold text-main sm:text-lg">
+              {unlock && unlock.count > 0 ? money.format(unlock.valueInr) : "—"}
+            </p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-dim">
+              {unlock && unlock.count > 0
+                ? `${unlock.pctOfPortfolio.toFixed(2)}% of portfolio across ${unlock.count} holding${unlock.count === 1 ? "" : "s"}`
+                : ipoLoading
+                  ? "Checking lock-ins…"
+                  : "No unlock in the next 90 days"}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <p className="money mt-4 border-t border-[var(--border-hairline)] pt-3 text-[11px] text-dim">
+        STCG gains {money.format(tax.grossStcgGainsInr)} · harvestable losses{" "}
+        {money.format(tax.harvestableStLossInr)} · estimate, not tax advice
+      </p>
     </section>
   );
 }

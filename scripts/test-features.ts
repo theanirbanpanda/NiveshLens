@@ -14,6 +14,7 @@ import {
 import { auditPromise, classifyCommitment, type AuditObservation, type PromiseRecord } from "../lib/promiseLedger";
 import { isAbsenceStatement } from "../lib/agents";
 import { computeTax, type TaxHoldingInput } from "../lib/taxEngine";
+import { classifyFiling } from "../lib/announcementClassify";
 
 /**
  * Deterministic feature gate for Prompt 2.
@@ -567,6 +568,126 @@ check(
   "Qualified answer that also states a figure is kept",
   !isAbsenceStatement("The filing does not mention crypto, but PAT was Rs 19.5 billion."),
   "figure present → not an absence statement",
+);
+
+/* ------------------------------------------------------------ announcements */
+
+const LCC_ORDER_TEXT =
+  "We refer our earlier intimation letter dated September 24, 2026 to your good office with regards to company being emerged as L-1 bidder.\r\nNow, we are pleased to inform you that company has received a Letter of Acceptance from the Office of the Executive Engineer Raigarh Medium Irrigation Division, Bhawanimandi for an aforementioned work valued at INR. 553.55 Crore (excluding GST).";
+const lccOrder = classifyFiling(
+  {
+    subject: "Announcement under Regulation 30 (LODR) - Bagging/receiving of order(s) or contract(s)",
+    headline: "We refer our earlier intimation letter dated September 24, 2026.",
+    more: LCC_ORDER_TEXT,
+  },
+  "LCC Projects Limited",
+);
+check(
+  "announcements",
+  "Order win is positive and keeps the rupee figure",
+  lccOrder.sentiment === "positive" &&
+    lccOrder.category === "Order Win / Expansion" &&
+    lccOrder.headline === "New order worth ₹553.55 Cr",
+  `${lccOrder.category} · ${lccOrder.headline} · ${lccOrder.sentiment}`,
+);
+check(
+  "announcements",
+  "Summary drops the back-reference, not the order value",
+  lccOrder.summary.startsWith("Company has received a Letter of Acceptance") &&
+    lccOrder.summary.includes("₹") === false &&
+    lccOrder.summary.includes("553.55 Crore"),
+  lccOrder.summary.slice(0, 80),
+);
+const lccSummaryFigures = lccOrder.summary.match(/\d+(?:\.\d+)?/g) ?? [];
+const lccSourceDigits = LCC_ORDER_TEXT.replace(/[^0-9]/g, "");
+check(
+  "announcements",
+  "Summary never introduces a figure absent from the filing",
+  lccSummaryFigures.length > 0 &&
+    lccSummaryFigures.every((figure) => lccSourceDigits.includes(figure.replace(/[^0-9]/g, ""))),
+  `figures ${lccSummaryFigures.join(", ") || "none"} all traced to source`,
+);
+
+const tradingWindow = classifyFiling(
+  {
+    subject: "Trading window",
+    headline: "Trading Window Closure",
+    more: "The trading window for trading in the securities of the Company will be closed from Friday, 18th December 2026 until 2 (two) trading days from the date of declaration of audited standalone and unaudited consolidated financial results for the quarter ended December 31, 2026.",
+  },
+  "Asian Paints Limited",
+);
+check(
+  "announcements",
+  "Trading-window closure is compliance, not a promoter event",
+  tradingWindow.category === "Regulatory / Compliance" &&
+    tradingWindow.sentiment === "neutral" &&
+    tradingWindow.headline === "Trading window closed ahead of results",
+  `${tradingWindow.category} · ${tradingWindow.headline}`,
+);
+
+const promoterMeet = classifyFiling(
+  {
+    subject: "Analyst / Institutional Investor Meeting",
+    headline:
+      "The management representatives would be meeting the members of the Promoter(s) & Promoter(s) Group on Friday, 27th November 2026, 4.00 pm (IST) onwards in Mumbai.",
+    more: "The management representatives would be meeting the members of the Promoter(s) & Promoter(s) Group on Friday, 27th November 2026, 4.00 pm (IST) onwards in Mumbai, to brief them on the performance of the Company for the quarter ended September 30, 2026.",
+  },
+  "Asian Paints Limited",
+);
+check(
+  "announcements",
+  "Promoter-group meeting is an investor meet",
+  promoterMeet.category === "Investor Meet",
+  `${promoterMeet.category} · ${promoterMeet.headline}`,
+);
+
+const sast = classifyFiling(
+  {
+    subject: "Disclosure under SEBI (SAST) Regulations, 2011",
+    headline: "Disclosure under Regulation 31(1) and 31(2)",
+    more: "Disclosure under Regulation 31(1) and 31(2) of SEBI (Substantial Acquisition of Shares & Takeovers) Regulations, 2011 on December 15, 2026 for Geetanjali Trading and Investments Pvt Ltd.",
+  },
+  "Asian Paints Limited",
+);
+check(
+  "announcements",
+  "Reg-31 without pledge wording stays neutral and names the entity",
+  sast.category === "Promoter / Pledge" &&
+    sast.sentiment === "neutral" &&
+    sast.summary.startsWith("Geetanjali Trading and Investments Pvt Ltd"),
+  `${sast.sentiment} · ${sast.summary.slice(0, 60)}…`,
+);
+
+const pledge = classifyFiling(
+  {
+    subject: "Pledge of shares",
+    headline: "Intimation of pledge of equity shares",
+    more: "Geetanjali Trading and Investments Pvt Ltd, a promoter group entity, has pledged 37,50,000 equity shares of the Company in favour of Bajaj Finance Limited.",
+  },
+  "Asian Paints Limited",
+);
+check(
+  "announcements",
+  "Pledge disclosure is negative and flagged as a pledge",
+  pledge.sentiment === "negative" &&
+    pledge.category === "Promoter / Pledge" &&
+    /pledge/i.test(pledge.headline),
+  `${pledge.sentiment} · ${pledge.headline}`,
+);
+
+const esop = classifyFiling(
+  {
+    subject: "Grant of Stock Options",
+    headline: "Grant of 4031 stock options",
+    more: "The Nomination and Remuneration Committee of the Board of Directors of Ather Energy Limited has approved the grant of 4031 Employee Stock Options under Ather Energy ESOP 2025 to the eligible employees of the Company on November 17, 2026.",
+  },
+  "Ather Energy Limited",
+);
+check(
+  "announcements",
+  "ESOP count is grouped in Indian format",
+  esop.headline === "4,031 stock options granted" && esop.category === "Governance / ESOP",
+  esop.headline,
 );
 
 /* ----------------------------------------------------------------------- print */

@@ -207,6 +207,20 @@ export interface RiskReport {
     top2StockConcentrationPct: number;
     top2Stocks: Array<{ symbol: string; weightPct: number }>;
   };
+  /**
+   * Holding-level concentration, the same way regulators read HHI: weight
+   * squared across every position in the file, ETFs included. `effectiveN` is
+   * 1/HHI, the number of equal-sized positions that would produce this spread.
+   */
+  diversification: {
+    hhi: number;
+    effectiveN: number;
+    /** 0 = one position, 100 = perfectly even spread. */
+    score: number;
+    verdict: "Diversified" | "Balanced" | "Concentrated";
+    top5WeightPct: number;
+    holdingsCount: number;
+  };
   /** Deterministic, threshold-based observations. No advice language. */
   flags: Array<{
     code:

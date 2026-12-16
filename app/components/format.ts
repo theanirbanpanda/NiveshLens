@@ -12,6 +12,16 @@ export const money2 = new Intl.NumberFormat("en-IN", {
   maximumFractionDigits: 2,
 });
 
+/** Compact rupee label for headline tiles: ₹4.79 L, ₹1.25 Cr, ₹1,387. */
+export function compactInr(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "−" : "";
+  if (abs >= 1_00_00_000) return `${sign}₹${(abs / 1_00_00_000).toFixed(2)} Cr`;
+  if (abs >= 1_00_000) return `${sign}₹${(abs / 1_00_000).toFixed(2)} L`;
+  return `${sign}₹${Math.round(abs).toLocaleString("en-IN")}`;
+}
+
 export const pctFmt = (n: number) => `${n >= 0 ? "" : "−"}${Math.abs(n).toFixed(2)}%`;
 
 export const signedMoney = (n: number, format: Intl.NumberFormat) =>
@@ -33,6 +43,9 @@ export const SECTOR_COLORS = [
 ];
 
 export function isDatabaseFailure(res: Response, json: { detail?: string; error?: string }): boolean {
+  // The Ask endpoint also answers 503 when every model provider fails. That is
+  // a withheld answer, not a missing cache, and the panel must say so.
+  if (json.detail?.startsWith("model_")) return false;
   return res.status === 503 || json.detail === "database_unavailable" || json.error === "DATABASE_UNAVAILABLE";
 }
 

@@ -9,6 +9,8 @@ import {
 import { indexedTickers } from "@/lib/corpus";
 import { fundamentalsForTickers } from "@/lib/stockIntel";
 import { isDatabaseUnavailable } from "@/lib/db";
+import { fetchLiveQuotes, quoteDate } from "@/lib/liveQuotes";
+import { applyPrices, repriceFromLatestClose } from "@/lib/marketReprice";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -133,6 +135,46 @@ export async function POST(request: Request) {
   }
   const resolved = resolveHoldings(parsed.holdings, instruments);
   parsed.holdings = resolved.holdings.map(({ instrument: _instrument, ...holding }) => holding);
+
+  // Prices: a live intraday quote first, then the newest stored close, then the
+  // file's own column. `symbol` is already the canonical NSE symbol here, so no
+  // second resolution is needed. Uploads are repriced too — the statement date
+  // the file prints is its snapshot date, not the day the value is true.
+  let repriced = false;
+  try {
+    const quotes = await fetchLiveQuotes(parsed.holdings.map((h) => h.symbol));
+    if (quotes.size > 0) {
+      const live = applyPrices(parsed.holdings, (h) => quotes.get(h.symbol)?.ltp);
+      if (live.priced > 0) {
+        parsed.holdings = live.holdings;
+        parsed.meta.asOfDate = quoteDate(quotes);
+        repriced = true;
+      }
+    }
+  } catch {
+    // Fall through to the stored close.
+  }
+
+  if (!repriced) {
+    try {
+      const eod = await repriceFromLatestClose(parsed.holdings);
+      if (eod) {
+        parsed.holdings = eod.holdings;
+        parsed.meta.asOfDate = eod.asOfDate;
+        repriced = true;
+      }
+    } catch {
+      // Keep the prices printed in the file.
+    }
+  }
+
+  // The file's summary block describes its own prices, so its price-dependent
+  // totals no longer reconcile. Keep the invested total, which is cost basis
+  // and still checks the parse.
+  if (repriced && parsed.meta.brokerSummary) {
+    const { invested } = parsed.meta.brokerSummary;
+    parsed.meta.brokerSummary = invested === undefined ? undefined : { invested };
+  }
 
   // Never badge every holding "unindexed" because Postgres was unreachable.
   // The UI shows an honest retry banner instead.

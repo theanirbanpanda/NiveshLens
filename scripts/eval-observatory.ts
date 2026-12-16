@@ -876,10 +876,10 @@ async function main() {
   const priced = suiteCosts.filter((c) => Number.isFinite(c) && c >= 0);
   const avgQueryCostInr = priced.length ? round(mean(priced), 4) : 0;
   const queriesPerMau = 60;
-  const fixedInfraUsd = 55; // Vercel Pro $20 + Supabase Pro $25 + observability/email $10
-  const usdInr = 95;
+  // Vercel Pro + Supabase Pro + observability/email, priced directly in INR.
+  const fixedInfraInr = 5_225;
   const tiers = [100, 250, 500, 1000, 2500, 5000, 10000].map((mau) => {
-    const infraInr = mau > 100 ? fixedInfraUsd * usdInr : 0;
+    const infraInr = mau > 100 ? fixedInfraInr : 0;
     const llmInr = mau * queriesPerMau * avgQueryCostInr;
     const total = infraInr + llmInr;
     return {
@@ -934,14 +934,13 @@ async function main() {
     },
     unitEconomics: {
       asOf: new Date().toISOString().slice(0, 10),
-      usdInr,
       queriesPerMau,
-      fixedInfraUsd,
+      fixedInfraInr,
       avgQueryCostInr,
       assumptions: [
         `Measured projected model cost ₹${avgQueryCostInr}/query from this run's golden suite.`,
         `${queriesPerMau} grounded queries per monthly active user (brief + follow-ups).`,
-        `Above 100 MAU: Vercel Pro $20 + Supabase Pro $25 + observability/email $10 = $${fixedInfraUsd}/month at ₹${usdInr}/USD.`,
+        `Above 100 MAU: ₹${fixedInfraInr.toLocaleString("en-IN")}/month fixed infrastructure for hosting, database and observability.`,
         "ETL runs on GitHub Actions free minutes; embeddings are included in the measured query cost.",
         "Excludes salaries, payment processing and taxes.",
       ],

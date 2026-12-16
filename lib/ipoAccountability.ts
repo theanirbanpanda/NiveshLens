@@ -55,6 +55,7 @@ export interface IpoAccountabilityPayload {
   }>;
   utilizationChecks: Array<{ isin: string; fiscalPeriod: string; sourceDocId: string } & UtilizationCheck>;
   sessionsByIsin: Record<string, number>;
+  symbolByIsin: Record<string, string>;
   emptyStates: {
     lockins: string | null;
     utilization: string | null;
@@ -188,6 +189,7 @@ export async function loadIpoAccountability(
     })),
     utilizationChecks,
     sessionsByIsin: Object.fromEntries(sessionsByIsin),
+    symbolByIsin: Object.fromEntries(clean.map((h) => [h.isin, h.symbol])),
     emptyStates: {
       lockins:
         lockinRows.length === 0

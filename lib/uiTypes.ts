@@ -7,6 +7,9 @@
  */
 
 import type { HoldingComputed, HoldingsFileMeta, RiskReport } from "./types";
+import type { AuditStatus, PromiseRecord } from "./promiseLedger";
+import type { LockinSummary } from "./reg32Lockin";
+import type { AnnouncementCategory, AnnouncementSentiment } from "./announcementClassify";
 
 export type ApiHolding = HoldingComputed & { indexed: boolean };
 
@@ -167,6 +170,112 @@ export interface FlagsResponse {
     message: string;
   }>;
   portfolioPe: { pe: number | null; niftyPe: number; premiumPct: number | null; coveredValuePct: number };
+  /** Deterministic three-bucket earnings flags across every holding. */
+  health: HealthResponse | null;
+}
+
+/* ------------------------------------------------------- portfolio health */
+
+export type HealthBucket = "red" | "watch" | "green";
+
+export interface HealthFlag {
+  /** Stable across runs: `${ticker}:${code}:${n}`. */
+  id: string;
+  bucket: HealthBucket;
+  ticker: string;
+  company: string;
+  code: string;
+  /** Four to eight words for the scannable main view. */
+  headline: string;
+  /** Two to three sentences with the arithmetic behind the flag. */
+  summary: string;
+  /** e.g. "Concall · Q2 FY27", "SEBI Filing", "Exchange Surveillance". */
+  sourceLabel: string;
+  verbatimQuote: string | null;
+  page: number | null;
+  sourceUrl: string | null;
+  weightPct: number;
+  exposureInr: number;
+}
+
+export interface HealthResponse {
+  red: HealthFlag[];
+  watch: HealthFlag[];
+  green: HealthFlag[];
+  counts: { red: number; watch: number; green: number };
+  coverage: { equityHoldings: number; indexedHoldings: number; unindexed: string[] };
+  emptyState: string | null;
+}
+
+/* ------------------------------------------------- IPO accountability data */
+
+export interface UtilRow {
+  isin: string;
+  fiscalPeriod: string;
+  sourceDocId: string;
+  objectName: string;
+  originalAllocationCr: number | null;
+  revisedAllocationCr: number | null;
+  utilizedCumulativeCr: number | null;
+  unutilizedCr: number | null;
+  deviationFlag: boolean;
+  monitoringAgencyRemarks: string | null;
+}
+
+export interface UtilizationCheckView {
+  isin: string;
+  fiscalPeriod: string;
+  sourceDocId: string;
+  totals: {
+    originalCr: number;
+    revisedCr: number;
+    utilizedCr: number;
+    unutilizedCr: number;
+    unutilizedPct: number | null;
+  };
+  reconciledRows: number;
+  checkedRows: number;
+  allReconciled: boolean;
+  tolerancePct: number;
+}
+
+export interface IpoAccountabilityResponse {
+  asOf: string;
+  overhang: LockinSummary;
+  utilization: UtilRow[];
+  utilizationChecks: UtilizationCheckView[];
+  sessionsByIsin: Record<string, number>;
+  symbolByIsin: Record<string, string>;
+  emptyStates: { lockins: string | null; utilization: string | null };
+}
+
+export interface PromiseGroup {
+  symbol: string;
+  isin: string;
+  promises: PromiseRecord[];
+  counts: Record<AuditStatus, number>;
+  hardCount: number;
+  softCount: number;
+  trackingLabel: string | null;
+}
+
+export interface PromiseLedgerResponse {
+  groups: PromiseGroup[];
+  totals: {
+    promises: number;
+    hard: number;
+    soft: number;
+    pending: number;
+    delivered: number;
+    missed: number;
+    slipped: number;
+    revisedDown: number;
+    quietlyDropped: number;
+    audited: number;
+    deliveryRatePct: number | null;
+  };
+  labels: Record<AuditStatus, string>;
+  emptyState: string | null;
 }
 
 export interface PortfolioResult {
@@ -189,4 +298,45 @@ export interface ApiError {
 
 export type ScanState = "queued" | "scanning" | "indexed" | "no_filing" | "failed";
 
-export type WorkspaceTab = "overview" | "risks" | "ipo" | "tax";
+export type WorkspaceTab = "overview" | "risks" | "ipo" | "tax" | "ask";
+
+/** Announcement window in days; mirrors the API's accepted values. */
+export type AnnouncementDays = 7 | 30 | 90;
+
+/* --------------------------------------------------------- announcements */
+
+export type {
+  AnnouncementCategory,
+  AnnouncementSentiment,
+} from "./announcementClassify";
+
+export interface PortfolioAnnouncement {
+  id: string;
+  ticker: string;
+  company: string;
+  isin: string | null;
+  category: AnnouncementCategory;
+  sentiment: AnnouncementSentiment;
+  headline: string;
+  summary: string;
+  pdfUrl: string | null;
+  publishedAt: string;
+  source: "BSE" | "Stored filing";
+  score: number;
+}
+
+export interface AnnouncementsResponse {
+  asOf: string;
+  days: number;
+  announcements: PortfolioAnnouncement[];
+  meta: {
+    equityHoldings: number;
+    skippedEtfs: string[];
+    live: number;
+    cached: number;
+    storedFallbacks: string[];
+    failed: Array<{ ticker: string; code: string; reason: string }>;
+    counts: Record<AnnouncementSentiment, number>;
+    emptyState: string | null;
+  };
+}

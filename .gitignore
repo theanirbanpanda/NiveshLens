@@ -19,3 +19,8 @@ reports/
 
 # Real broker export used by the Phase 1 verification gate
 holdings-*.xlsx
+
+# Offline ingest inputs. The running app reads Postgres and the .cache/ parse
+# cache; these raw PDFs are only needed to re-run ingest/extract scripts.
+data/pdfs/
+data/reg32/

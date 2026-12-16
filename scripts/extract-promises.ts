@@ -5,6 +5,9 @@ import { routeLLM } from "../lib/llmRouter";
 import {
   auditPromise,
   classifyCommitment,
+  cleanOptionalText,
+  isBoilerplateAuditQuote,
+  promiseKeywords,
   type AuditObservation,
   type PromiseRecord,
 } from "../lib/promiseLedger";
@@ -162,10 +165,11 @@ async function extractOne(ticker: string): Promise<{ verified: number; provider:
       dropped += 1;
       continue;
     }
+    const targetPeriod = cleanOptionalText(p.target_period);
     const type = classifyCommitment({
       quote: p.verbatim_quote,
       targetValueOrMilestone: p.target_value_or_milestone,
-      targetPeriod: p.target_period,
+      targetPeriod,
     });
     if (!flag("dry-run")) {
       await query(
@@ -185,10 +189,10 @@ async function extractOne(ticker: string): Promise<{ verified: number; provider:
           isin,
           quarter,
           type,
-          p.metric,
-          p.target_value_or_milestone,
-          p.target_period,
-          p.speaker,
+          cleanOptionalText(p.metric) ?? "Unspecified metric",
+          cleanOptionalText(p.target_value_or_milestone) ?? "Not stated",
+          targetPeriod,
+          cleanOptionalText(p.speaker),
           p.verbatim_quote,
           chunk.docId,
           chunk.pageNumber,
@@ -230,8 +234,8 @@ function toRecord(r: PromiseRow): PromiseRecord {
     commitmentType: r.commitment_type,
     metric: r.metric,
     targetValueOrMilestone: r.target_value_or_milestone,
-    targetPeriod: r.target_period,
-    speaker: r.speaker,
+    targetPeriod: cleanOptionalText(r.target_period),
+    speaker: cleanOptionalText(r.speaker),
     verbatimQuote: r.verbatim_quote,
     docId: r.doc_id,
     pageNumber: Number(r.page_number),
@@ -287,16 +291,22 @@ async function auditOpen(): Promise<{ audited: number; pending: number }> {
 
     let obs: AuditObservation | null = null;
     if (newer.length > 0) {
-      const first = newer[0];
+      const keywords = promiseKeywords(promise);
+      const meaningful = newer.filter((c) => !isBoilerplateAuditQuote(c.content));
+      const evidence =
+        meaningful.find((c) => keywords.some((k) => c.content.toLowerCase().includes(k))) ??
+        meaningful[0] ??
+        null;
+      const anchor = evidence ?? newer[0];
       obs = {
-        newerFiscalPeriod: first.quarter,
-        newerDocId: first.doc_id ?? promise.docId,
-        newerPageNumber: Number(first.page_number),
+        newerFiscalPeriod: anchor.quarter,
+        newerDocId: anchor.doc_id ?? promise.docId,
+        newerPageNumber: Number(anchor.page_number),
         actualValue,
         newerText: newer.map((c) => c.content).join("\n"),
-        evidenceQuote: first.content.slice(0, 240),
-        evidenceDocId: first.doc_id,
-        evidencePageNumber: Number(first.page_number),
+        evidenceQuote: evidence ? evidence.content.slice(0, 240) : null,
+        evidenceDocId: evidence?.doc_id ?? null,
+        evidencePageNumber: evidence ? Number(evidence.page_number) : null,
       };
     } else if (actualValue !== null) {
       obs = {

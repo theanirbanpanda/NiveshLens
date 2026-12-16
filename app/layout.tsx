@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import "./globals.css";
-import { ConnectAiPanel } from "./components/ConnectAiPanel";
-import { HeaderNav } from "./components/HeaderNav";
-import { PortfolioPresenceGate, PortfolioPresenceProvider } from "./components/PortfolioPresence";
+import { AppShell } from "./components/AppShell";
+import { PortfolioPresenceProvider } from "./components/PortfolioPresence";
+import { WorkspaceStateProvider } from "./components/WorkspaceState";
 
 export const metadata: Metadata = {
   title: "NiveshLens — Own your stocks with open eyes",
@@ -11,9 +10,16 @@ export const metadata: Metadata = {
     "AI portfolio risk checkup and citation-backed earnings radar for Indian retail investors. Zero stock tips, zero guesswork.",
 };
 
+/**
+ * Applies the saved theme before the first paint so a dark-first workspace
+ * never flashes light (or vice versa) while React hydrates. Dark is the
+ * default when nothing has been saved yet.
+ */
+const THEME_BOOT = `(function(){try{var t=localStorage.getItem("nivesh-theme");if(t!=="light"&&t!=="dark"){t="dark";}document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}})();`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="dark">
+    <html lang="en" data-theme="dark" suppressHydrationWarning>
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
@@ -21,42 +27,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
           rel="stylesheet"
         />
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
       </head>
-      <body className="min-h-screen bg-[#0B0F14] text-slate-100 antialiased">
+      <body className="min-h-screen antialiased">
         <PortfolioPresenceProvider>
-          <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0B0F14]/85 backdrop-blur">
-            <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
-              <Link href="/" className="flex min-w-0 items-center gap-2">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-400/30 bg-emerald-400/10 text-xs font-semibold text-emerald-400">
-                  NL
-                </span>
-                <span className="truncate text-base font-semibold tracking-tight text-slate-100">
-                  NiveshLens
-                </span>
-              </Link>
-              <HeaderNav />
-            </div>
-          </header>
-
-          <main className="mx-auto max-w-6xl px-4 pb-20 sm:px-6">{children}</main>
-
-          <footer className="border-t border-white/10 px-4 py-8 sm:px-6">
-            <div className="mx-auto max-w-6xl space-y-2 text-xs leading-relaxed text-slate-500">
-              <p>
-                NiveshLens is a research and education tool. It is not a SEBI-registered investment adviser and
-                does not provide buy, sell or hold recommendations, target prices or return projections.
-              </p>
-              <p>
-                Every quote is verified character-for-character against the NSE earnings-call transcript shown
-                beside it. All rupee figures are deterministic arithmetic on your own uploaded file.
-              </p>
-              <div className="pt-2 sm:hidden">
-                <PortfolioPresenceGate>
-                  <ConnectAiPanel label="MCP Server" />
-                </PortfolioPresenceGate>
-              </div>
-            </div>
-          </footer>
+          <WorkspaceStateProvider>
+            <AppShell>{children}</AppShell>
+          </WorkspaceStateProvider>
         </PortfolioPresenceProvider>
       </body>
     </html>
