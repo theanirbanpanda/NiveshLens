@@ -26,6 +26,23 @@ import { usePortfolioPresence } from "./components/PortfolioPresence";
 import { useWorkspaceState } from "./components/WorkspaceState";
 import { isDatabaseFailure } from "./components/format";
 
+/* ------------------------------------------------ upload transport guards */
+
+// Vercel rejects serverless request bodies over 4.5 MB at the edge, often
+// closing the connection while the browser is still streaming. Cap uploads
+// below that limit and retry idempotent analysis POSTs on transient network
+// failures so a dropped connection never surfaces as raw "Failed to fetch".
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+const UPLOAD_LIMIT_LABEL = "4 MB";
+
+function formatMb(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /* -------------------------------------------------------- management views */
 
 type ManagementView = "health" | "announcements" | "ipo";
@@ -71,19 +88,57 @@ export default function HomePage() {
         controls?: { sheet?: string; mapping?: Partial<Record<ColumnKey, string>> };
       },
     ) => {
-      setBusy(true);
       setError(null);
+      setErrorKind("generic");
+      if (opts.source === "upload" && file.size > MAX_UPLOAD_BYTES) {
+        setData(null);
+        setPendingFile(null);
+        setLastFile(null);
+        setError(
+          `This file is ${formatMb(file.size)} MB. Live uploads are limited to ${UPLOAD_LIMIT_LABEL}; export only your current holdings (not order history) and try again.`,
+        );
+        return;
+      }
+      setBusy(true);
       setPortfolioAsk(null);
       setAskError(null);
       setLastFile(file);
       try {
-        const form = new FormData();
-        form.append("file", file);
-        form.append("source", opts.source);
-        if (opts.controls?.sheet) form.append("sheet", opts.controls.sheet);
-        if (opts.controls?.mapping) form.append("mapping", JSON.stringify(opts.controls.mapping));
-        const res = await fetch("/api/analyze-portfolio", { method: "POST", body: form });
-        const json = (await res.json()) as AnalyzeResponse & ApiError;
+        let res: Response | null = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const form = new FormData();
+          form.append("file", file);
+          form.append("source", opts.source);
+          if (opts.controls?.sheet) form.append("sheet", opts.controls.sheet);
+          if (opts.controls?.mapping) form.append("mapping", JSON.stringify(opts.controls.mapping));
+          try {
+            res = await fetch("/api/analyze-portfolio", { method: "POST", body: form });
+            break;
+          } catch {
+            if (attempt < 2) await wait(700 * (attempt + 1));
+          }
+        }
+        if (!res) {
+          throw new Error(
+            "The analysis server could not be reached. Check your connection and try again.",
+          );
+        }
+        const raw = await res.text();
+        let json: AnalyzeResponse & ApiError;
+        try {
+          json = JSON.parse(raw) as AnalyzeResponse & ApiError;
+        } catch {
+          if (res.status === 413) {
+            throw new Error(
+              `This file is too large for the live upload limit (${UPLOAD_LIMIT_LABEL}). Export only your current holdings and try again.`,
+            );
+          }
+          throw new Error(
+            res.status === 504
+              ? "The analysis server timed out before responding. Retry in a moment."
+              : "The analysis server returned an unexpected response. Retry in a moment.",
+          );
+        }
         if (!res.ok) {
           setErrorKind(isDatabaseFailure(res, json) ? "db" : "generic");
           throw new Error(
@@ -118,9 +173,24 @@ export default function HomePage() {
   async function loadSample() {
     setBusy(true);
     setError(null);
+    setErrorKind("generic");
     try {
-      const res = await fetch("/sample-zerodha.xlsx");
-      if (!res.ok) throw new Error("The bundled sample file could not be loaded.");
+      let res: Response | null = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const next = await fetch("/sample-zerodha.xlsx", { cache: "no-store" });
+          if (next.ok) {
+            res = next;
+            break;
+          }
+        } catch {
+          // Retry a transient edge/network failure below.
+        }
+        if (attempt < 2) await wait(700 * (attempt + 1));
+      }
+      if (!res) {
+        throw new Error("The bundled sample file could not be loaded. Please retry.");
+      }
       const blob = await res.blob();
       await analyze(new File([blob], "sample-zerodha.xlsx"), { source: "sample" });
     } catch (err) {

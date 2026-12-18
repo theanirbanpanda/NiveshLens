@@ -15,7 +15,8 @@ import { applyPrices, repriceFromLatestClose } from "@/lib/marketReprice";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_BYTES = 5 * 1024 * 1024;
+// Vercel's serverless payload ceiling is 4.5 MB including multipart overhead.
+const MAX_BYTES = 4 * 1024 * 1024;
 
 const MAPPING_KEYS: ColumnKey[] = [
   "symbol",
@@ -74,7 +75,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "The uploaded file is empty." }, { status: 400 });
   }
   if (file.size > MAX_BYTES) {
-    return NextResponse.json({ error: "File is larger than 5 MB." }, { status: 413 });
+    return NextResponse.json({ error: "File is larger than 4 MB." }, { status: 413 });
   }
   if (!/\.(xlsx|csv)$/i.test(file.name)) {
     return NextResponse.json(
