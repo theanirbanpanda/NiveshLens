@@ -164,12 +164,15 @@ async function resolveIsin(ticker: string): Promise<string | null> {
 async function main() {
   loadEnv();
   const explicit = arg("file");
+  const regDir = path.join(process.cwd(), "data", "reg32");
   const files = explicit
     ? [explicit]
-    : fs
-        .readdirSync(path.join(process.cwd(), "data", "reg32"))
-        .filter((f) => f.toLowerCase().endsWith(".pdf"))
-        .map((f) => path.join("data", "reg32", f));
+    : fs.existsSync(regDir)
+      ? fs
+          .readdirSync(regDir)
+          .filter((f) => f.toLowerCase().endsWith(".pdf"))
+          .map((f) => path.join("data", "reg32", f))
+      : [];
 
   if (files.length === 0) {
     console.log("No Reg-32 monitoring-agency PDFs in data/reg32. Nothing to do; the UI will show an empty state.");

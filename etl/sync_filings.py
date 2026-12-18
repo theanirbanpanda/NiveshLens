@@ -343,22 +343,29 @@ def main() -> int:
                     tier = "llamaparse"
 
             chars = non_ws(text or "")
+            # PDF extractors (LlamaParse in particular) can emit NUL bytes,
+            # which Postgres text columns reject for the whole batch.
+            def pg_text(value: str | None) -> str | None:
+                return value.replace("\x00", "") if isinstance(value, str) else value
+
+            if page_texts:
+                page_texts = [pg_text(p) or "" for p in page_texts]
             cur.execute(
                 upsert,
                 (
-                    item["news_id"],
-                    item["isin"],
-                    item["scrip"],
-                    item["category"],
-                    item["subject"],
-                    item["filing_at"],
+                    pg_text(item["news_id"]),
+                    pg_text(item["isin"]),
+                    pg_text(item["scrip"]),
+                    pg_text(item["category"]),
+                    pg_text(item["subject"]),
+                    pg_text(item["filing_at"]),
                     BSE_PDF.format(name=filename),
                     r2_key,
                     digest,
                     pages,
                     chars,
                     tier,
-                    text[:2_000_000] if text else None,
+                    pg_text(text[:2_000_000]) if text else None,
                     json.dumps(page_texts) if page_texts else None,
                 ),
             )
