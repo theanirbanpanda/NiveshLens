@@ -12,7 +12,8 @@ import { z } from "zod";
  * It is an undocumented endpoint, so nothing downstream depends on it staying
  * up: every caller treats a missing quote as "no live price" and falls back to
  * the last stored close (`lib/marketReprice.ts`) and then to the file itself.
- * Quotes are cached for 45 s so one page view cannot hammer the provider.
+ * Quotes are cached for 2 min so reloads and uploads stay instant while still
+ * refreshing intraday prices.
  */
 
 const ENDPOINT =
@@ -21,9 +22,9 @@ const ENDPOINT =
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const TIMEOUT_MS = 3_000;
-const CACHE_TTL_MS = 45_000;
-const CONCURRENCY = 8;
+const TIMEOUT_MS = 1_500;
+const CACHE_TTL_MS = 120_000;
+const CONCURRENCY = 16;
 
 const numeric = z.union([z.number(), z.string()]);
 

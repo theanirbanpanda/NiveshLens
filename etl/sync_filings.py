@@ -87,6 +87,11 @@ def non_ws(text: str) -> int:
     return len("".join(text.split()))
 
 
+def pg_text(value: str | None) -> str | None:
+    """Postgres text columns reject NUL (0x00); PDF OCR can emit them."""
+    return value.replace("\x00", "") if isinstance(value, str) else value
+
+
 def extract_with_pypdf(pdf: bytes) -> tuple[str, list[str], int, int]:
     """Return (joined_text, page_texts, page_count, accepted_pages).
 
@@ -224,7 +229,11 @@ def main() -> int:
             to=today.strftime("%Y%m%d"),
             sub=env("BSE_ANNOUNCEMENT_SUBCATEGORY", "-1"),
         )
-        res = fetch(url, sess=sess, timeout=45, headers={"Accept": "application/json"})
+        try:
+            res = fetch(url, sess=sess, timeout=45, headers={"Accept": "application/json"})
+        except Exception as exc:  # noqa: BLE001 - one slow scrip must not abort the run
+            warn(f"BSE announcement fetch failed for scrip {scrip}: {exc}")
+            continue
         if res is None:
             continue
         try:
@@ -288,7 +297,8 @@ def main() -> int:
     """
 
     written = 0
-    with connect() as conn, conn.cursor() as cur:
+    skipped = 0
+    with connect() as conn:
         for item in filings:
             filename = item["attachment"]
             key = f"{item['isin']}/{filename}"
@@ -298,7 +308,11 @@ def main() -> int:
                 pdf = local.read_bytes()
             else:
                 for base in (BSE_PDF, BSE_LIVE):
-                    res = fetch(base.format(name=filename), sess=sess, timeout=60)
+                    try:
+                        res = fetch(base.format(name=filename), sess=sess, timeout=60)
+                    except Exception as exc:  # noqa: BLE001
+                        warn(f"PDF fetch failed for {filename} at {base}: {exc}")
+                        continue
                     if res is not None and res.content.startswith(b"%PDF"):
                         pdf = res.content
                         local.write_bytes(pdf)
@@ -343,37 +357,46 @@ def main() -> int:
                     tier = "llamaparse"
 
             chars = non_ws(text or "")
-            # PDF extractors (LlamaParse in particular) can emit NUL bytes,
-            # which Postgres text columns reject for the whole batch.
-            def pg_text(value: str | None) -> str | None:
-                return value.replace("\x00", "") if isinstance(value, str) else value
-
             if page_texts:
                 page_texts = [pg_text(p) or "" for p in page_texts]
-            cur.execute(
-                upsert,
-                (
-                    pg_text(item["news_id"]),
-                    pg_text(item["isin"]),
-                    pg_text(item["scrip"]),
-                    pg_text(item["category"]),
-                    pg_text(item["subject"]),
-                    pg_text(item["filing_at"]),
-                    BSE_PDF.format(name=filename),
-                    r2_key,
-                    digest,
-                    pages,
-                    chars,
-                    tier,
-                    pg_text(text[:2_000_000]) if text else None,
-                    json.dumps(page_texts) if page_texts else None,
-                ),
-            )
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        upsert,
+                        (
+                            pg_text(item["news_id"]),
+                            pg_text(item["isin"]),
+                            pg_text(item["scrip"]),
+                            pg_text(item["category"]),
+                            pg_text(item["subject"]),
+                            pg_text(item["filing_at"]),
+                            BSE_PDF.format(name=filename),
+                            r2_key,
+                            digest,
+                            pages,
+                            chars,
+                            tier,
+                            pg_text(text[:2_000_000]) if text else None,
+                            json.dumps(page_texts) if page_texts else None,
+                        ),
+                    )
+                conn.commit()
+            except Exception as exc:  # noqa: BLE001 - isolate one bad filing
+                conn.rollback()
+                skipped += 1
+                warn(f"skip filing {filename}: {type(exc).__name__}: {exc}")
+                continue
             written += 1
             info(f"{filename}: {tier} · {pages}p · {chars} chars")
-        conn.commit()
 
-    info(f"filings: {written} upserted · archive={archive_label or 'local-cache'}")
+    if skipped:
+        warn(
+            f"filings: {written} upserted, {skipped} skipped · archive={archive_label or 'local-cache'}"
+        )
+    else:
+        info(f"filings: {written} upserted · archive={archive_label or 'local-cache'}")
+    if written == 0 and skipped > 0:
+        raise RuntimeError(f"no filing persisted; all {skipped} candidates failed")
     return 0
 
 

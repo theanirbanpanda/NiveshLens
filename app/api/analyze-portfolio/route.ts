@@ -136,23 +136,28 @@ export async function POST(request: Request) {
   const resolved = resolveHoldings(parsed.holdings, instruments);
   parsed.holdings = resolved.holdings.map(({ instrument: _instrument, ...holding }) => holding);
 
+  // Prices, index status and fundamentals are independent of each other and
+  // of the price fallback, so fetch them in one round-trip instead of four
+  // sequential waits on every sample/upload load.
+  const [quotesResult, indexedResult, fundamentalsResult] = await Promise.allSettled([
+    fetchLiveQuotes(parsed.holdings.map((h) => h.symbol)),
+    indexedTickers(),
+    fundamentalsForTickers(parsed.holdings.filter((h) => !h.isEtf).map((h) => h.symbol)),
+  ]);
+
   // Prices: a live intraday quote first, then the newest stored close, then the
   // file's own column. `symbol` is already the canonical NSE symbol here, so no
   // second resolution is needed. Uploads are repriced too — the statement date
   // the file prints is its snapshot date, not the day the value is true.
   let repriced = false;
-  try {
-    const quotes = await fetchLiveQuotes(parsed.holdings.map((h) => h.symbol));
-    if (quotes.size > 0) {
-      const live = applyPrices(parsed.holdings, (h) => quotes.get(h.symbol)?.ltp);
-      if (live.priced > 0) {
-        parsed.holdings = live.holdings;
-        parsed.meta.asOfDate = quoteDate(quotes);
-        repriced = true;
-      }
+  if (quotesResult.status === "fulfilled" && quotesResult.value.size > 0) {
+    const quotes = quotesResult.value;
+    const live = applyPrices(parsed.holdings, (h) => quotes.get(h.symbol)?.ltp);
+    if (live.priced > 0) {
+      parsed.holdings = live.holdings;
+      parsed.meta.asOfDate = quoteDate(quotes);
+      repriced = true;
     }
-  } catch {
-    // Fall through to the stored close.
   }
 
   if (!repriced) {
@@ -178,10 +183,8 @@ export async function POST(request: Request) {
 
   // Never badge every holding "unindexed" because Postgres was unreachable.
   // The UI shows an honest retry banner instead.
-  let indexed: Set<string>;
-  try {
-    indexed = await indexedTickers();
-  } catch (err) {
+  if (indexedResult.status === "rejected") {
+    const err = indexedResult.reason;
     if (isDatabaseUnavailable(err)) {
       return NextResponse.json(
         {
@@ -196,16 +199,15 @@ export async function POST(request: Request) {
     }
     throw err;
   }
+  const indexed = indexedResult.value;
 
   const unindexed = parsed.holdings
     .filter((h) => !h.isEtf)
     .map((h) => h.symbol.toUpperCase())
     .filter((s) => !indexed.has(s));
 
-  let fundamentals: Awaited<ReturnType<typeof fundamentalsForTickers>> = {};
-  try {
-    fundamentals = await fundamentalsForTickers(parsed.holdings.filter((h) => !h.isEtf).map((h) => h.symbol));
-  } catch (err) {
+  if (fundamentalsResult.status === "rejected") {
+    const err = fundamentalsResult.reason;
     if (isDatabaseUnavailable(err)) {
       return NextResponse.json(
         {
@@ -220,6 +222,7 @@ export async function POST(request: Request) {
     }
     throw err;
   }
+  const fundamentals = fundamentalsResult.value;
 
   const risk = reconcile(
     computeRisk(parsed.holdings, { unindexedSymbols: unindexed, fundamentals }),

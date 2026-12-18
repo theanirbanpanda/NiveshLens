@@ -133,25 +133,38 @@ export default function HomePage() {
   async function loadPortfolioFlags(payload: AnalyzeResponse) {
     setFlagsLoading(true);
     try {
-      const res = await fetch("/api/portfolio-flags", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          holdings: payload.holdings.map((h) => ({
-            symbol: h.symbol,
-            isin: h.isin,
-            sector: h.sector,
-            currentValue: h.currentValue,
-            weightPct: h.weightPct,
-            isEtf: h.isEtf,
-          })),
-          surveillance: payload.risk.surveillance?.rows ?? [],
-        }),
+      const body = JSON.stringify({
+        holdings: payload.holdings.map((h) => ({
+          symbol: h.symbol,
+          isin: h.isin,
+          sector: h.sector,
+          currentValue: h.currentValue,
+          weightPct: h.weightPct,
+          isEtf: h.isEtf,
+        })),
+        surveillance: payload.risk.surveillance?.rows ?? [],
       });
-      const json = (await res.json()) as FlagsResponse & ApiError;
-      setFlags(res.ok ? json : null);
-    } catch {
-      setFlags(null);
+      let ok = false;
+      // A cold serverless function or a dropped pooler connection can fail
+      // once; retry quietly before showing the retry state.
+      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        try {
+          const res = await fetch("/api/portfolio-flags", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body,
+          });
+          if (res.ok) {
+            setFlags((await res.json()) as FlagsResponse);
+            ok = true;
+            break;
+          }
+        } catch {
+          // Network hiccup: fall through to the backoff and retry.
+        }
+        if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+      }
+      if (!ok) setFlags(null);
     } finally {
       setFlagsLoading(false);
     }
@@ -494,6 +507,7 @@ export default function HomePage() {
                         setTab("ipo");
                       }}
                       onAskAnnouncement={askAboutAnnouncement}
+                      onRetryHealth={() => void loadPortfolioFlags(data)}
                     />
                   </div>
 
@@ -557,6 +571,7 @@ export default function HomePage() {
                             loading={flagsLoading}
                             variant="full"
                             onOpen={setOpenTicker}
+                            onRetry={() => void loadPortfolioFlags(data)}
                           />
                           <PromiseDeliveryLedger ledger={diagnostics.ledger} loading={diagnostics.loading} />
                         </>

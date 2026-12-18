@@ -84,6 +84,7 @@ export function PortfolioHealthCard({
   onViewAll,
   variant = "compact",
   id,
+  onRetry,
 }: {
   health: HealthResponse | null;
   loading: boolean;
@@ -91,6 +92,7 @@ export function PortfolioHealthCard({
   onViewAll?: () => void;
   variant?: "compact" | "full";
   id?: string;
+  onRetry?: () => void;
 }) {
   const [tab, setTab] = useState<HealthBucket>("red");
 
@@ -110,9 +112,20 @@ export function PortfolioHealthCard({
   if (!health) {
     return (
       <section id={id} className="surface-card rounded-2xl p-5" aria-label="Portfolio health">
-        <h2 className="text-sm font-semibold tracking-tight text-main">Portfolio health</h2>
-        <p className="mt-2 text-[11px] leading-relaxed text-dim">
-          The flag classifier could not be reached. Nothing is filled in with placeholder text.
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold tracking-tight text-main">Portfolio health</h2>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--emerald-text)] transition hover:bg-[var(--bg-hover)]"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+        <p className="mt-2 text-[11px] leading-relaxed text-sub">
+          Portfolio health could not be loaded right now.
         </p>
       </section>
     );

@@ -100,6 +100,7 @@ export function OverviewTab({
   announcements,
   onViewAnnouncements,
   onAskAnnouncement,
+  onRetryHealth,
 }: {
   data: AnalyzeResponse;
   scan: Record<string, ScanState>;
@@ -116,6 +117,7 @@ export function OverviewTab({
   announcements: AnnouncementsState;
   onViewAnnouncements: () => void;
   onAskAnnouncement: (item: PortfolioAnnouncement) => void;
+  onRetryHealth?: () => void;
 }) {
   const { holdings, risk } = data;
   const [filter, setFilter] = useState<Filter>("all");
@@ -210,6 +212,7 @@ export function OverviewTab({
           loading={healthLoading}
           onOpen={onOpen}
           onViewAll={() => onNavigate("ipo")}
+          onRetry={onRetryHealth}
         />
         <AllocationCard
           risk={risk}
