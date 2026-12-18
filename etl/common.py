@@ -23,6 +23,7 @@ import warnings
 import zipfile
 from pathlib import Path
 from typing import Any, Iterable, Iterator
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
@@ -178,6 +179,31 @@ def database_url() -> str:
     url = env("DATABASE_URL")
     if not url:
         raise SystemExit("DATABASE_URL is required for the ETL database step")
+    # Supabase's session-mode pooler (port 5432) caps every client at 15
+    # connections; Vercel's parallel serverless reads and scheduled GitHub
+    # runs exhausting that budget is what produces EMAXCONNSESSION. Route the
+    # ETL through transaction mode (port 6543) on the same pooler, mirroring
+    # lib/db.ts. DB_POOLER_PORT is an explicit escape hatch for other hosts.
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+        override = env("DB_POOLER_PORT")
+        target_port: int | None = None
+        if override and override.isdigit():
+            target_port = int(override)
+        elif host.endswith(".pooler.supabase.com") and port in (None, 5432):
+            target_port = 6543
+        if target_port is not None and target_port != port:
+            hostport = parts.netloc.rsplit("@", 1)[-1]
+            if port is None:
+                new_hostport = f"{hostport}:{target_port}"
+            else:
+                new_hostport = f"{hostport.rsplit(':', 1)[0]}:{target_port}"
+            netloc = parts.netloc[: len(parts.netloc) - len(hostport)] + new_hostport
+            url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    except ValueError:
+        pass
     if "sslmode=" not in url and "localhost" not in url and "127.0.0.1" not in url:
         url += ("&" if "?" in url else "?") + "sslmode=require"
     return url
@@ -188,7 +214,12 @@ def connect():
         import psycopg  # type: ignore
     except ImportError as exc:  # pragma: no cover
         raise SystemExit("psycopg is required: pip install -r etl/requirements.txt") from exc
-    return psycopg.connect(database_url(), autocommit=False)
+    # Transaction-mode pooling (PgBouncer/Supavisor) hands each transaction to
+    # whichever backend is free, so server-side prepared statements cannot be
+    # carried across queries. Disable psycopg's automatic preparation; unnamed
+    # statements still work normally and local/session-mode connections keep
+    # producing identical results.
+    return psycopg.connect(database_url(), autocommit=False, prepare_threshold=None)
 
 
 def chunked(rows: list[Any], size: int = 500) -> Iterator[list[Any]]:
