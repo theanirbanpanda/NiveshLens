@@ -23,7 +23,11 @@ export interface CitationRef {
 
 export interface UnverifiedClaim {
   claim: string;
-  reason: "citation_drift" | "number_not_in_evidence" | "number_outside_tolerance";
+  reason:
+    | "citation_drift"
+    | "number_not_in_evidence"
+    | "number_outside_tolerance"
+    | "number_subject_mismatch";
   expected?: string;
 }
 
@@ -108,13 +112,68 @@ function within(a: number, b: number, tolerance: number): boolean {
   return Math.abs(a - b) / base <= tolerance;
 }
 
-function computedNumbers(computed: Record<string, unknown> | undefined): NumericToken[] {
+interface AnchoredNumericToken extends NumericToken {
+  terms: Set<string>;
+  computed?: boolean;
+}
+
+const VERIFIER_STOPWORDS = new Set(
+  (
+    "the a an and or of in on for to from by as at is are was were be been being with its it this that these those " +
+    "has have had will would could should may might can did do does not no but if then than so also into over under " +
+    "quarter year period ended end company companies management said says reported report according crore crores lakh " +
+    "lakhs million millions billion billions percent pct bps bp bn mn inr rs usd page pages stock stocks share shares " +
+    "value values total net grew grow growth rose rise fell fall up down more less about around nearly over"
+  ).split(" "),
+);
+
+function stemTerm(term: string): string {
+  let t = term.toLowerCase();
+  if (t.length > 4 && t.endsWith("ies")) return `${t.slice(0, -3)}y`;
+  if (t.length > 4 && t.endsWith("s") && !t.endsWith("ss")) t = t.slice(0, -1);
+  return t;
+}
+
+function claimTerms(text: string): Set<string> {
+  const tokens = text.toLowerCase().match(/[a-z][a-z0-9]*/g) ?? [];
+  const out = new Set<string>();
+  for (const token of tokens) {
+    if (token.length < 3 || VERIFIER_STOPWORDS.has(token)) continue;
+    out.add(stemTerm(token));
+  }
+  return out;
+}
+
+/** Clauses are separated on sentence punctuation, newlines, commas and coordinating conjunctions. */
+function clauseSegments(text: string): string[] {
+  return text
+    .split(/\n+|(?<=[.!?])\s+|;\s*|,\s+|\s+(?:and|but|while|whereas|however|whereby)\s+/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function sharesTerm(a: Set<string>, b: Set<string>): boolean {
+  if (a.size === 0 || b.size === 0) return a.size === 0;
+  for (const term of a) if (b.has(term)) return true;
+  return false;
+}
+
+function anchoredEvidenceNumbers(evidence: string): AnchoredNumericToken[] {
+  const out: AnchoredNumericToken[] = [];
+  for (const segment of clauseSegments(evidence)) {
+    const terms = claimTerms(segment);
+    for (const token of extractNumbers(segment)) out.push({ ...token, terms });
+  }
+  return out;
+}
+
+function computedNumbers(computed: Record<string, unknown> | undefined): AnchoredNumericToken[] {
   if (!computed) return [];
-  const out: NumericToken[] = [];
+  const out: AnchoredNumericToken[] = [];
   const walk = (value: unknown, key: string) => {
     if (typeof value === "number" && Number.isFinite(value)) {
       const isPct = /pct|percent|bps|margin|weight|yield/i.test(key);
-      out.push({ raw: String(value), value, kind: isPct ? "percent" : "currency" });
+      out.push({ raw: String(value), value, kind: isPct ? "percent" : "currency", terms: new Set(), computed: true });
     } else if (Array.isArray(value)) {
       for (const v of value) walk(v, key);
     } else if (value && typeof value === "object") {
@@ -178,25 +237,53 @@ export function verifyGeneratedText(opts: {
   }
 
   // ── 2. Numeric integrity ─────────────────────────────────────────────────
-  const claimTokens = extractNumbers(opts.answer);
-  const evidenceTokens = [...extractNumbers(opts.evidence), ...computedNumbers(opts.computed)];
+  // Every claim number is matched within tolerance to an evidence number of the
+  // same kind AND, for retrieved evidence, a clause that shares the claim's
+  // subject. A number that merely happens to exist elsewhere in the filing (for
+  // example "revenue grew 12%" when the filing says "headcount fell 12%") is
+  // labelled rather than accepted as verified.
+  const computedTokens = computedNumbers(opts.computed);
+  const evidenceTokens = anchoredEvidenceNumbers(opts.evidence);
   const unverified: UnverifiedClaim[] = [];
 
   let verifiedClaims = 0;
-  for (const token of claimTokens) {
-    const candidates = evidenceTokens.filter((e) => e.kind === token.kind);
-    if (candidates.some((e) => within(token.value, e.value, tolerance))) {
-      verifiedClaims++;
-      continue;
+  for (const segment of clauseSegments(opts.answer)) {
+    const segmentTerms = claimTerms(segment.replace(/\[[^\]]{1,80}\]/g, " "));
+    for (const token of extractNumbers(segment)) {
+      const kindCandidates = evidenceTokens.filter((e) => e.kind === token.kind);
+      const trusted = computedTokens.filter(
+        (e) => e.kind === token.kind && within(token.value, e.value, tolerance),
+      );
+      if (trusted.length > 0) {
+        verifiedClaims++;
+        continue;
+      }
+
+      const withinTolerance = kindCandidates
+        .filter((e) => within(token.value, e.value, tolerance))
+        .sort((a, b) => Math.abs(token.value - a.value) - Math.abs(token.value - b.value));
+      const anchored = withinTolerance.find((e) => sharesTerm(segmentTerms, e.terms));
+      if (anchored) {
+        verifiedClaims++;
+        continue;
+      }
+      if (withinTolerance.length > 0) {
+        unverified.push({
+          claim: token.raw,
+          reason: "number_subject_mismatch",
+          expected: withinTolerance[0].raw,
+        });
+        continue;
+      }
+      const near = kindCandidates.find(
+        (e) => Math.abs(token.value - e.value) / Math.max(Math.abs(e.value), 1e-9) <= 0.1,
+      );
+      unverified.push({
+        claim: token.raw,
+        reason: near ? "number_outside_tolerance" : "number_not_in_evidence",
+        expected: near?.raw,
+      });
     }
-    const near = candidates.find(
-      (e) => Math.abs(token.value - e.value) / Math.max(Math.abs(e.value), 1e-9) <= 0.1,
-    );
-    unverified.push({
-      claim: token.raw,
-      reason: near ? "number_outside_tolerance" : "number_not_in_evidence",
-      expected: near?.raw,
-    });
   }
 
   for (const marker of invalid) {

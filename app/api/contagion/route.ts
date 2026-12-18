@@ -4,6 +4,7 @@ import { isDatabaseUnavailable } from "@/lib/db";
 import { computeContagionForHoldings } from "@/lib/contagionService";
 import type { ContagionHolding } from "@/lib/contagionEngine";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
+import { enforceRateLimit } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,6 +27,14 @@ const BodySchema = z.object({
  * Every rupee is portfolio value × a stored, quote-locked edge weight.
  */
 export async function POST(request: Request) {
+  const limited = await enforceRateLimit(request, {
+    scope: "contagion",
+    perMinute: 60,
+    perDayIp: 500,
+    globalGroup: "compute",
+    globalPerDay: 3000,
+  });
+  if (limited) return limited;
   let json: unknown;
   try {
     json = await readJsonBody(request);

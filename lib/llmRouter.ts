@@ -5,6 +5,7 @@ import { requireEnv } from "./env";
 import { query } from "./db";
 import { scrubPII } from "./piiScrubber";
 import { runAfterResponse } from "./background";
+import { consumeModelBudget } from "./rateLimit";
 
 /**
  * Privacy-aware 4-tier LLM router with circuit breakers.
@@ -257,63 +258,116 @@ export function extractJson(text: string): unknown {
   throw new Error("unterminated JSON in completion");
 }
 
+function sanitizeGeminiSchema(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object") return { type: "string" };
+  const node = value as Record<string, unknown>;
+  const union = Array.isArray(node.anyOf)
+    ? (node.anyOf as unknown[])
+    : Array.isArray(node.oneOf)
+      ? (node.oneOf as unknown[])
+      : null;
+  if (union) {
+    const nonNull = union.filter(
+      (branch) => !(branch && typeof branch === "object" && (branch as { type?: unknown }).type === "null"),
+    );
+    const nullable = nonNull.length !== union.length;
+    if (nonNull.length === 1) {
+      const inner = sanitizeGeminiSchema(nonNull[0]);
+      if (nullable) inner.nullable = true;
+      return inner;
+    }
+    const mapped = nonNull.map((branch) => sanitizeGeminiSchema(branch));
+    const allEnums = mapped.length > 0 && mapped.every((m) => Array.isArray(m.enum));
+    const enumTypes = new Set(mapped.map((m) => String(m.type ?? "string")));
+    if (allEnums && enumTypes.size === 1) {
+      return {
+        type: mapped[0].type,
+        enum: mapped.flatMap((m) => m.enum as unknown[]),
+        ...(nullable ? { nullable: true } : {}),
+      };
+    }
+    const consts = nonNull
+      .map((branch) =>
+        branch && typeof branch === "object"
+          ? (branch as { const?: unknown }).const
+          : undefined,
+      )
+      .filter((v): v is string | number => typeof v === "string" || typeof v === "number");
+    if (consts.length === nonNull.length && consts.length > 0) {
+      const allNumbers = consts.every((v) => typeof v === "number");
+      return {
+        type: allNumbers ? "number" : "string",
+        enum: consts,
+        ...(nullable ? { nullable: true } : {}),
+      };
+    }
+    const first = mapped[0] ?? { type: "string" };
+    return { ...first, ...(nullable ? { nullable: true } : {}) };
+  }
+
+  if (node.const !== undefined) {
+    const constant = node.const;
+    if (typeof constant === "number") return { type: "number", enum: [constant] };
+    return { type: "string", enum: [String(constant)] };
+  }
+  if (Array.isArray(node.type)) {
+    const nonNullTypes = (node.type as unknown[]).filter((t) => t !== "null");
+    const nullable = nonNullTypes.length !== (node.type as unknown[]).length;
+    const out = sanitizeGeminiSchema({ ...node, type: nonNullTypes[0] ?? "string" });
+    if (nullable) out.nullable = true;
+    return out;
+  }
+  if (Array.isArray(node.enum)) {
+    const values = node.enum as unknown[];
+    const allNumbers = values.every((v) => typeof v === "number");
+    return {
+      type: allNumbers ? "number" : "string",
+      enum: allNumbers ? values : values.map((v) => String(v)),
+      ...(node.nullable === true ? { nullable: true } : {}),
+    };
+  }
+
+  const type = typeof node.type === "string" ? node.type : "string";
+  let out: Record<string, unknown>;
+  if (type === "object") {
+    const properties: Record<string, unknown> = {};
+    const rawProps = node.properties;
+    if (rawProps && typeof rawProps === "object") {
+      for (const [key, val] of Object.entries(rawProps as Record<string, unknown>)) {
+        properties[key] = sanitizeGeminiSchema(val);
+      }
+    }
+    const required = Array.isArray(node.required)
+      ? (node.required as unknown[]).filter((k): k is string => typeof k === "string")
+      : [];
+    out = { type: "object", properties, required };
+  } else if (type === "array") {
+    out = { type: "array", items: sanitizeGeminiSchema(node.items) };
+  } else if (type === "number" || type === "integer") {
+    out = { type: "number" };
+    if (typeof node.minimum === "number") out.minimum = node.minimum;
+    if (typeof node.maximum === "number") out.maximum = node.maximum;
+  } else if (type === "boolean") {
+    out = { type: "boolean" };
+  } else {
+    out = { type: "string" };
+  }
+  if (typeof node.description === "string") out.description = node.description;
+  if (node.nullable === true) out.nullable = true;
+  return out;
+}
+
+/**
+ * Zod 4 → JSON Schema → Gemini response schema. Gemini accepts an OpenAPI 3.0
+ * subset, so strip `$schema`/`additionalProperties` and normalise nullable
+ * unions and literal enums into the shape its structured-output decoder takes.
+ */
 export function toGeminiSchema(schema: z.ZodTypeAny): Record<string, unknown> {
-  const def = schema._def as { typeName: string; [k: string]: unknown };
-  switch (def.typeName) {
-    case "ZodObject": {
-      const shape = (schema as z.ZodObject<z.ZodRawShape>).shape;
-      const properties: Record<string, unknown> = {};
-      const required: string[] = [];
-      for (const [key, value] of Object.entries(shape)) {
-        properties[key] = toGeminiSchema(value as z.ZodTypeAny);
-        if (!(value as z.ZodTypeAny).isOptional()) required.push(key);
-      }
-      return { type: "object", properties, required };
-    }
-    case "ZodArray":
-      return { type: "array", items: toGeminiSchema(def.type as z.ZodTypeAny) };
-    case "ZodString":
-      return { type: "string" };
-    case "ZodNumber": {
-      // Gemini rejects `number` without a format only for enums; carry the
-      // integer constraint so a severity of 1..3 is not answered as "high".
-      const out: Record<string, unknown> = { type: "number" };
-      const checks = (def.checks as Array<{ kind: string; value?: number }> | undefined) ?? [];
-      const min = checks.find((c) => c.kind === "min");
-      const max = checks.find((c) => c.kind === "max");
-      if (typeof min?.value === "number") out.minimum = min.value;
-      if (typeof max?.value === "number") out.maximum = max.value;
-      return out;
-    }
-    case "ZodBoolean":
-      return { type: "boolean" };
-    case "ZodEnum":
-      return { type: "string", enum: def.values as string[] };
-    case "ZodLiteral": {
-      const value = def.value;
-      return typeof value === "number"
-        ? { type: "number", enum: [value] }
-        : { type: "string", enum: [String(value)] };
-    }
-    case "ZodUnion": {
-      const options = def.options as z.ZodTypeAny[];
-      const literals = options
-        .map((o) => (o._def as { typeName: string; value?: unknown }))
-        .filter((d) => d.typeName === "ZodLiteral");
-      if (literals.length === options.length) {
-        const values = literals.map((d) => d.value);
-        return values.every((v) => typeof v === "number")
-          ? { type: "number", enum: values }
-          : { type: "string", enum: values.map((v) => String(v)) };
-      }
-      return { type: "string" };
-    }
-    case "ZodOptional":
-    case "ZodNullable":
-    case "ZodDefault":
-      return toGeminiSchema(def.innerType as z.ZodTypeAny);
-    default:
-      return { type: "string" };
+  try {
+    const jsonSchema = z.toJSONSchema(schema, { unrepresentable: "any" });
+    return sanitizeGeminiSchema(jsonSchema);
+  } catch {
+    return { type: "string" };
   }
 }
 
@@ -427,6 +481,7 @@ async function callGemini(
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
+      await consumeModelBudget("gemini");
       const result = await model.generateContent({
         contents: [{ role: "user", parts: [{ text: userPrompt }] }],
         generationConfig,
@@ -482,6 +537,7 @@ async function callOpenAiCompatible(
   for (let attempt = 0; attempt < attempts; attempt++) {
     if (provider === "groq") await groqGate();
     try {
+      await consumeModelBudget(provider);
       const completion = await client.chat.completions.create({
         model: hop.model,
         temperature: 0,
@@ -507,6 +563,7 @@ async function callOpenAiCompatible(
         provider === "groq" &&
         /\b400\b|json_validate_failed|Failed to validate JSON/i.test(message)
       ) {
+        await consumeModelBudget(provider);
         const completion = await client.chat.completions.create({
           model: hop.model,
           temperature: 0,
@@ -543,6 +600,7 @@ async function callCloudflare(
   if (!account || !token) throw new Error("cloudflare_env_missing");
   const hop = MODEL_CHAIN.find((h) => h.provider === "cloudflare")!;
 
+  await consumeModelBudget("cloudflare");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs());
   const res = await fetch(

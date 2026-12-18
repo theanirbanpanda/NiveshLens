@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { MCP_TOOLS, callMcpTool, McpToolError } from "@/lib/mcpServer";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
+import { enforceRateLimit } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,7 +32,12 @@ function rpcError(id: RpcId, code: number, message: string): Response {
 
 function isAuthorized(request: Request): boolean {
   const expected = process.env.NIVESHLENS_MCP_TOKEN;
-  if (!expected) return true;
+  if (!expected) {
+    // Local dev stays open for convenience; a deployed production endpoint
+    // must never default to unauthenticated access when the secret is absent.
+    if (process.env.NODE_ENV === "production" || process.env.MCP_REQUIRE_TOKEN === "1") return false;
+    return true;
+  }
   const header = request.headers.get("authorization") ?? "";
   if (!header.startsWith("Bearer ")) return false;
   const provided = header.slice("Bearer ".length);
@@ -54,12 +60,21 @@ function toolError(id: RpcId, message: string): Response {
 /**
  * Stateless Streamable HTTP MCP endpoint.
  *
- * POST-only JSON-RPC 2.0 over the Node runtime. The only optional secret is
- * NIVESHLENS_MCP_TOKEN, used as a Bearer guard; when it is unset (local dev)
- * requests are allowed. No MCP session state, broker credentials or tokens are
- * stored. Tool calls are DB reads only — no model, no crawl, no PDF download.
+ * POST-only JSON-RPC 2.0 over the Node runtime. NIVESHLENS_MCP_TOKEN is the
+ * Bearer guard. In production it fails closed when the secret is unset; only
+ * local development allows requests without it. No MCP session state, broker
+ * credentials or tokens are stored. Tool calls are DB reads only — no model,
+ * no crawl, no PDF download.
  */
 export async function POST(request: Request): Promise<Response> {
+  const limited = await enforceRateLimit(request, {
+    scope: "mcp",
+    perMinute: 120,
+    perDayIp: 1000,
+    globalGroup: "compute",
+    globalPerDay: 3000,
+  });
+  if (limited) return limited;
   if (!isAuthorized(request)) {
     const error: RpcError = { code: -32001, message: "Unauthorized: invalid or missing Bearer token." };
     return json({ jsonrpc: "2.0", id: null, error }, 401);

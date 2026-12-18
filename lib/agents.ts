@@ -7,6 +7,7 @@ import { retrieve, resolveIsin, type RetrievedChunk } from "./retrieval";
 import { buildExcerpts, normalize, verifyQuote, withExcerptIds, type VerifiedQuote } from "./verify";
 import { IPI_SYSTEM_CLAUSE, screenInput, wrapUntrusted } from "./security";
 import { verifyGeneratedText, type VerificationResult } from "./verifier";
+import { DAILY_BUDGET_MESSAGE, isDailyBudgetFailure } from "./rateLimit";
 import { categorize, toneFor, type Category, type ToneSummary } from "./categories";
 import { createHash } from "node:crypto";
 import { embedQuery } from "./embeddings";
@@ -119,7 +120,7 @@ Rules, all mandatory:
 
 ${IPI_SYSTEM_CLAUSE}`;
 
-export const NOT_MENTIONED = "Not mentioned in this quarter's filing.";
+export const NOT_MENTIONED = "Not found in the retrieved excerpts.";
 
 /**
  * A model sometimes says "the excerpts do not contain …" in prose instead of
@@ -169,9 +170,18 @@ function contentTerms(question: string): string[] {
   ];
 }
 
-function questionCoverage(question: string, excerpts: string): { terms: number; matched: number } {
+function normalizedTokens(text: string): Set<string> {
+  return new Set(
+    normalize(text)
+      .split(/[^a-z0-9%]+/)
+      .filter(Boolean),
+  );
+}
+
+export function questionCoverage(question: string, excerpts: string): { terms: number; matched: number } {
   const terms = contentTerms(question);
-  const matched = terms.filter((t) => excerpts.includes(t)).length;
+  const tokens = normalizedTokens(excerpts);
+  const matched = terms.filter((t) => tokens.has(t)).length;
   return { terms: terms.length, matched };
 }
 
@@ -190,7 +200,7 @@ function excerptAnchors(
 ): string[] {
   const anchors: string[] = [];
   for (const term of contentTerms(question).filter((t) => t.length >= 4)) {
-    const matches = chunks.filter((c) => normalize(c.content).includes(term));
+    const matches = chunks.filter((c) => normalizedTokens(c.content).has(term));
     if (matches.length > 0 && matches.length <= 2) {
       anchors.push(
         `"${term}" appears only in ${matches
@@ -515,14 +525,16 @@ function degradedAnswer(
   question: string,
   degraded: DegradedResult,
 ): AskResult {
+  const budget = isDailyBudgetFailure(degraded);
   return {
     status: "degraded",
     ticker,
     question,
-    answer:
-      "The model chain is temporarily unavailable, so this answer is withheld rather than guessed. Your portfolio figures are unaffected. Please retry in a minute.",
+    answer: budget
+      ? DAILY_BUDGET_MESSAGE
+      : "The model chain is temporarily unavailable, so this answer is withheld rather than guessed. Your portfolio figures are unaffected. Please retry in a minute.",
     citations: [],
-    detail: `model_chain_degraded:${degraded.failures.length}_hops`,
+    detail: budget ? "daily_llm_budget_exceeded" : `model_chain_degraded:${degraded.failures.length}_hops`,
   };
 }
 

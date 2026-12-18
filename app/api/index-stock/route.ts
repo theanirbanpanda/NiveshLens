@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ingestOnDemand } from "@/lib/ingestOnDemand";
 import { isDatabaseUnavailable } from "@/lib/db";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
+import { dailyBudgetResponse, enforceRateLimit, isDailyBudgetFailure } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,6 +16,14 @@ export const maxDuration = 300;
  * Auto-scan concurrency is capped at two inside `ingestOnDemand`.
  */
 export async function POST(request: Request) {
+  const limited = await enforceRateLimit(request, {
+    scope: "index-stock",
+    perMinute: 15,
+    perDayIp: 150,
+    globalGroup: "llm",
+    globalPerDay: 500,
+  });
+  if (limited) return limited;
   let json: unknown;
   try {
     json = await readJsonBody(request);
@@ -37,6 +46,7 @@ export async function POST(request: Request) {
       return NextResponse.json(result, { status: 400 });
     }
     if (result.status === "error") {
+      if (isDailyBudgetFailure(result.error)) return dailyBudgetResponse();
       const db = result.error === "database_unavailable";
       if (!db) console.error("index-stock ingestion failed", ticker, result.error);
       return NextResponse.json(
@@ -58,6 +68,9 @@ export async function POST(request: Request) {
       headers: { "cache-control": "no-store" },
     });
   } catch (err) {
+    if (isDailyBudgetFailure(err)) {
+      return dailyBudgetResponse();
+    }
     if (isDatabaseUnavailable(err)) {
       return NextResponse.json(
         {

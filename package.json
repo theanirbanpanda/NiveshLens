@@ -24,27 +24,27 @@
     "db:seed-instruments": "tsx scripts/seed-instruments.ts"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.24.1",
-    "@supabase/supabase-js": "^2.120.0",
-    "cheerio": "^1.2.0",
-    "dotenv": "^18.0.10",
-    "next": "latest",
-    "openai": "^7.71.0",
-    "pg": "^8.13.1",
-    "react": "latest",
-    "react-dom": "latest",
-    "unpdf": "^3.0.0",
-    "xlsx": "^0.18.5",
-    "zod": "^3.24.1"
+    "@google/generative-ai": "0.24.1",
+    "@supabase/supabase-js": "2.120.0",
+    "cheerio": "1.2.0",
+    "dotenv": "18.0.10",
+    "next": "16.5.1",
+    "openai": "7.71.0",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "unpdf": "3.0.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "latest",
-    "@types/node": "latest",
-    "@types/pg": "latest",
-    "@types/react": "latest",
-    "@types/react-dom": "latest",
-    "tailwindcss": "latest",
-    "tsx": "^4.19.2",
-    "typescript": "latest"
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
   }
 }

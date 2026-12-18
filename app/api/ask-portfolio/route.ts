@@ -4,6 +4,7 @@ import { answerPortfolioQuestion } from "@/lib/portfolioAnswer";
 import { AllProvidersFailed } from "@/lib/llm";
 import { isDatabaseUnavailable } from "@/lib/db";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
+import { dailyBudgetResponse, enforceRateLimit, isDailyBudgetFailure } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,6 +26,14 @@ const BodySchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const limited = await enforceRateLimit(request, {
+    scope: "ask-portfolio",
+    perMinute: 15,
+    perDayIp: 150,
+    globalGroup: "llm",
+    globalPerDay: 500,
+  });
+  if (limited) return limited;
   let json: unknown;
   try {
     json = await readJsonBody(request);
@@ -45,6 +54,7 @@ export async function POST(request: Request) {
   try {
     const result = await answerPortfolioQuestion(parsed.data.question.trim(), parsed.data.holdings);
     if (result.status === "error") {
+      if (isDailyBudgetFailure(result.detail)) return dailyBudgetResponse();
       return NextResponse.json(result, { status: 503 });
     }
     return NextResponse.json(result, {
@@ -57,6 +67,9 @@ export async function POST(request: Request) {
         { status: "error", answer: "The brief cache is temporarily unavailable.", citations: [] },
         { status: 503 },
       );
+    }
+    if (isDailyBudgetFailure(err)) {
+      return dailyBudgetResponse();
     }
     if (err instanceof AllProvidersFailed) {
       return NextResponse.json(

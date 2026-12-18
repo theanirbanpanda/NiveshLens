@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isDatabaseUnavailable } from "@/lib/db";
 import { loadIpoAccountability } from "@/lib/ipoAccountability";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
+import { enforceRateLimit } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,6 +25,14 @@ const BodySchema = z.object({
  * The arithmetic is recomputed from stored shares/price/ADV; no model.
  */
 export async function POST(request: Request) {
+  const limited = await enforceRateLimit(request, {
+    scope: "ipo-accountability",
+    perMinute: 60,
+    perDayIp: 500,
+    globalGroup: "compute",
+    globalPerDay: 3000,
+  });
+  if (limited) return limited;
   let json: unknown;
   try {
     json = await readJsonBody(request);

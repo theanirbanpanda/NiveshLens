@@ -7,6 +7,7 @@ import { loadIpoAccountability } from "@/lib/ipoAccountability";
 import { buildPortfolioHealth, type HealthSurveillanceRow } from "@/lib/portfolioHealth";
 import type { Category } from "@/lib/categories";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
+import { enforceRateLimit } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -67,6 +68,14 @@ interface Theme {
  * is exposed to margin pressure" is arithmetic, not a model sentence.
  */
 export async function POST(request: Request) {
+  const limited = await enforceRateLimit(request, {
+    scope: "portfolio-flags",
+    perMinute: 60,
+    perDayIp: 500,
+    globalGroup: "compute",
+    globalPerDay: 3000,
+  });
+  if (limited) return limited;
   let json: unknown;
   try {
     json = await readJsonBody(request);

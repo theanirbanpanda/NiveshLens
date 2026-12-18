@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isDatabaseUnavailable } from "@/lib/db";
 import { loadPromiseLedger } from "@/lib/promiseLedgerStore";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
+import { enforceRateLimit } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,6 +23,14 @@ const BodySchema = z.object({
  * never as delivered or missed.
  */
 export async function POST(request: Request) {
+  const limited = await enforceRateLimit(request, {
+    scope: "promise-ledger",
+    perMinute: 60,
+    perDayIp: 500,
+    globalGroup: "compute",
+    globalPerDay: 3000,
+  });
+  if (limited) return limited;
   let json: unknown;
   try {
     json = await readJsonBody(request);

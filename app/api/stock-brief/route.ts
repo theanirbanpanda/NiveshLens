@@ -4,6 +4,12 @@ import { ingestOnDemand } from "@/lib/ingestOnDemand";
 import { AllProvidersFailed } from "@/lib/llm";
 import { isDatabaseUnavailable } from "@/lib/db";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
+import {
+  DAILY_BUDGET_MESSAGE,
+  dailyBudgetResponse,
+  enforceRateLimit,
+  isDailyBudgetFailure,
+} from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,6 +24,14 @@ export const maxDuration = 300;
  * full pipeline.
  */
 export async function POST(request: Request) {
+  const limited = await enforceRateLimit(request, {
+    scope: "stock-brief",
+    perMinute: 30,
+    perDayIp: 300,
+    globalGroup: "llm",
+    globalPerDay: 500,
+  });
+  if (limited) return limited;
   let json: unknown;
   try {
     json = await readJsonBody(request);
@@ -66,6 +80,7 @@ export async function POST(request: Request) {
       );
     }
     if (result.status === "error") {
+      if (isDailyBudgetFailure(result.error)) return dailyBudgetResponse();
       const db = result.error === "database_unavailable";
       if (!db) console.error("stock-brief ingestion failed", ticker, result.error);
       return NextResponse.json(
@@ -85,6 +100,19 @@ export async function POST(request: Request) {
       );
     }
     if (!result.brief) {
+      if (isDailyBudgetFailure([result.error, ...(result.warnings ?? [])].join("\n"))) {
+        return NextResponse.json(
+          {
+            status: "error",
+            error: "DAILY_BUDGET_EXCEEDED",
+            message: DAILY_BUDGET_MESSAGE,
+            fundamentals: result.fundamentals ?? null,
+            announcements: result.announcements ?? [],
+            warnings: result.warnings ?? [],
+          },
+          { status: 429, headers: { "cache-control": "no-store" } },
+        );
+      }
       return NextResponse.json(
         {
           error: "NO_FILING_AVAILABLE",
@@ -121,6 +149,9 @@ export async function POST(request: Request) {
         },
         { status: 503 },
       );
+    }
+    if (isDailyBudgetFailure(err)) {
+      return dailyBudgetResponse();
     }
     if (err instanceof AllProvidersFailed) {
       return NextResponse.json(

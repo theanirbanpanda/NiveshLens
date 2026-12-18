@@ -25,12 +25,17 @@ const ADVICE_PATTERNS: Array<{ id: string; re: RegExp }> = [
   { id: "hold", re: /\b(should i hold|hold on to|keep holding)\b/i },
   { id: "target_price", re: /\b(target price|price target|fair value|upside target|12[- ]month target)\b/i },
   {
-    id: "valuation",
-    re: /\b(undervalued|overvalued|expensive|cheap|worth buying|worth investing|good investment|bad investment|value buy)\b/i,
+    // Factual rating actions ("credit rating downgrade") are not advice; only
+    // recommendation-flavoured uses of "rating" are blocked.
+    id: "recommendation",
+    re: /\b(recommend|recommendation)\b|\b(?:buy|sell|hold|strong buy|strong sell|accumulate|reduce|outperform|underperform)\s+rating\b|\b(?:give|get|what(?:'s| is)|is there|your)\s+(?:a\s+)?(?:buy|sell|hold)\s+(?:rating|call|view)\b|\b(?:is|are)\s+(?:it|this|that|the\s+(?:stock|share|company|business)|[a-z0-9&-]{2,20})\s+(?:a\s+)?(?:buy|sell|hold)\b|\byour\s+(?:rating|recommendation)\b|\bshould i (?:invest|buy|sell|hold|switch|average|book|put|park|allocate|choose|pick)\b/i,
   },
   {
-    id: "recommendation",
-    re: /\b(recommend|recommendation|rating|is it a good (buy|stock)|should i (invest|buy|sell|hold|switch|average|book|put|park|allocate|choose|pick))\b/i,
+    // "Raw materials got expensive" is factual; only valuation opinions about
+    // a stock/company are blocked. Ambiguous cheap/expensive stock questions
+    // are escalated to the model classifier by shouldEscalateToModel().
+    id: "valuation",
+    re: /\b(undervalued|overvalued)\b|\bworth buying\b|\bworth investing\b|\b(?:good|bad) investment\b|\bvalue buy\b|\b(?:cheap|expensive)\s+(?:stock|shares?|valuation|at these levels|to buy|to invest)\b|\b(?:is|are|looks?|seems?|too|currently|still)\s+(?:it|this|the\s+(?:stock|share|valuation|company|business))\s+(?:cheap|expensive)\b|\b(?:looks?|seems?|too|currently|still)\s+(?:cheap|expensive)\b/i,
   },
   {
     id: "prediction",
@@ -100,7 +105,10 @@ export function shouldEscalateToModel(question: string): boolean {
   const plainFactual =
     /^(what|how|when|where|which|who|did|does|do|is|are|was|were|why)\b/i.test(q) &&
     /\b(management|company|transcript|filing|call|quarter|results)\b/i.test(q);
-  return personal && financial && !plainFactual;
+  const valuationContext = /\b(cheap|expensive|undervalued|overvalued)\b/i.test(q);
+  const factualCostContext =
+    /\b(raw materials?|input costs?|commodity prices?|power costs?|freight costs?)\b|\b(?:got|became|turned)\s+(?:cheaper|expensive|costlier)\b/i.test(q);
+  return ((personal && financial) || (valuationContext && !factualCostContext)) && !plainFactual;
 }
 
 const IntentSchema = z.object({

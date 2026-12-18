@@ -5,6 +5,7 @@ import { readIntelSummaries, type IntelSummary } from "./stockIntel";
 import { normalize, collapsed } from "./verify";
 import { IPI_SYSTEM_CLAUSE, screenInput, wrapUntrusted } from "./security";
 import { verifyGeneratedText, type VerificationResult } from "./verifier";
+import { DAILY_BUDGET_MESSAGE, isDailyBudgetFailure } from "./rateLimit";
 import type { Category } from "./categories";
 
 /**
@@ -600,14 +601,16 @@ Return JSON only: {"answer":"... [TICKER · Page X] ...","citations":[{"ticker":
       telemetryRoute: "ask_portfolio",
     });
     if ("degraded" in result) {
+      const budget = isDailyBudgetFailure(result);
       return {
         status: "error",
         question,
-        answer:
-          "The model chain is temporarily unavailable, so this answer is withheld rather than guessed. Your portfolio figures are unaffected.",
+        answer: budget
+          ? DAILY_BUDGET_MESSAGE
+          : "The model chain is temporarily unavailable, so this answer is withheld rather than guessed. Your portfolio figures are unaffected.",
         citations: [],
         basis: "none",
-        detail: `model_chain_degraded:${result.failures.length}_hops`,
+        detail: budget ? "daily_llm_budget_exceeded" : `model_chain_degraded:${result.failures.length}_hops`,
       };
     }
     const evaluation = evaluateAnswer(result.data, selected);

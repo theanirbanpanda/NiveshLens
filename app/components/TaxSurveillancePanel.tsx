@@ -12,8 +12,8 @@ export function TaxSurveillancePanel({ tax, surveillance }: { tax: TaxSummary; s
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <MiniStat label="STCG 20.8%" value={money.format(tax.unoffsetStcgTaxInr)} />
-        <MiniStat label="LTCG 12.5%" value={money.format(tax.ltcgTaxInr)} />
+        <MiniStat label={`STCG ${tax.stcgRatePct}%`} value={money.format(tax.unoffsetStcgTaxInr)} />
+        <MiniStat label={`LTCG ${tax.ltcgRatePct}%`} value={money.format(tax.ltcgTaxInr)} />
         <MiniStat label="Harvest net saving" value={money.format(tax.netTaxSavingsInr)} />
         <MiniStat label="Tenure coverage" value={`${tax.tenureCoveragePct.toFixed(0)}%`} />
       </div>
@@ -24,6 +24,11 @@ export function TaxSurveillancePanel({ tax, surveillance }: { tax: TaxSummary; s
           <span className="money">{money.format(tax.netLtcgBeforeExemptionInr)}</span> · ₹1.25L exemption applied{" "}
           <span className="money">{money.format(Math.min(tax.ltcgExemptionInr, tax.netLtcgBeforeExemptionInr))}</span>
         </p>
+        {tax.stclAgainstLtcgInr > 0 && (
+          <p className="money mt-1 text-[10px] text-dim">
+            Excess short-term loss set off against LTCG {money.format(tax.stclAgainstLtcgInr)} (Section 70).
+          </p>
+        )}
         <p className="mt-1 text-[10px] leading-relaxed text-dim">
           Total estimated tax {money.format(tax.totalEstimatedTaxInr)}. Losses harvested: ST {money.format(tax.harvestableStLossInr)} · LT {money.format(tax.harvestableLtLossInr)}. STT cost on the proposed sales {money.format(tax.sttCostInr)}.
         </p>
@@ -33,7 +38,7 @@ export function TaxSurveillancePanel({ tax, surveillance }: { tax: TaxSummary; s
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline justify-between gap-1">
             <h3 className="text-[11px] font-semibold uppercase tracking-wide text-sub">Loss-harvest candidates</h3>
-            <span className="text-[10px] text-dim">Net saving is after 0.1% delivery STT; non-equity ETFs carry no STT.</span>
+            <span className="text-[10px] text-dim">Net saving is after 0.1% delivery STT on listed-equity sales; non-equity commodity ETFs are excluded.</span>
           </div>
           <div className="mt-2 space-y-2">
             {tax.harvestRows.map((r) => (
@@ -94,7 +99,7 @@ export function TaxSurveillancePanel({ tax, surveillance }: { tax: TaxSummary; s
       )}
 
       <p className="break-words text-[10px] leading-relaxed text-dim">
-        {tax.disclaimer} Rates: STCG {tax.stcgRatePct}% · LTCG {tax.ltcgRatePct}% above ₹1.25L · delivery STT {tax.sttRatePct}%. This is an estimate, not advice.
+        {tax.disclaimer} Rates: STCG {tax.stcgRatePct}% · LTCG {tax.ltcgRatePct}% above ₹1.25L (both incl. 4% cess) · delivery STT {tax.sttRatePct}%. This is an estimate, not advice.
       </p>
     </div>
   );

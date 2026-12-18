@@ -7,8 +7,12 @@
  * not advice, with the STT and same-scrip-repurchase caveats printed on screen.
  */
 
+export const STCG_BASE_RATE_PCT = 20;
+export const LTCG_BASE_RATE_PCT = 12.5;
+export const CESS_PCT = 4;
+/** Effective listed-equity rates including the 4% health & education cess. */
 export const STCG_RATE_PCT = 20.8; // 20% + 4% cess
-export const LTCG_RATE_PCT = 12.5;
+export const LTCG_RATE_PCT = 13; // 12.5% + 4% cess
 export const LTCG_EXEMPTION_INR = 125_000;
 export const DELIVERY_STT_PCT = 0.1;
 /** A short-term winner above this is surfaced as a conversion watch item. */
@@ -75,6 +79,8 @@ export interface TaxSummary {
   netStcgTaxableInr: number;
   grossLtcgGainsInr: number;
   longTermLossesInr: number;
+  /** Excess short-term loss that offsets long-term gains (Section 70/71). */
+  stclAgainstLtcgInr: number;
   netLtcgBeforeExemptionInr: number;
   taxableLtcgInr: number;
   ltcgExemptionInr: number;
@@ -140,47 +146,59 @@ export function computeTax(rows: TaxHoldingInput[]): TaxSummary {
       longTermPnl,
       currentValue: h.currentValue,
       sttPct,
-      stcgEligible: true,
+      stcgEligible: assetClass !== "commodity_etf",
       note:
         assetClass === "commodity_etf"
-          ? "Non-equity commodity ETF: no delivery STT; taxed under the non-equity capital-gains rules. A short-term loss can still be set off against eligible capital gains — confirm with your CA."
-          : tenureKnown
-            ? qtyShort > 0
-              ? `${qtyShort} of ${qty} units are still short-term.`
-              : "All units are long-term."
-            : "Lot tenure missing from the file; treated as short-term so the estimate is conservative.",
+          ? "Non-equity commodity ETF: short-term gains are taxed at your slab rate and long-term gains after 24 months at 12.5% + cess. Excluded from this equity estimate — confirm with your CA."
+          : assetClass === "other_etf"
+            ? `${tenureKnown ? (qtyShort > 0 ? `${qtyShort} of ${qty} units are still short-term.` : "All units are long-term.") : "Lot tenure missing from the file; treated as short-term so the estimate is conservative."} ETF tax follows the scheme's asset class; confirm classification with your CA.`
+            : tenureKnown
+              ? qtyShort > 0
+                ? `${qtyShort} of ${qty} units are still short-term.`
+                : "All units are long-term."
+              : "Lot tenure missing from the file; treated as short-term so the estimate is conservative.",
     };
   });
 
+  // Only listed equity / equity-oriented ETFs follow Sections 111A/112A. A
+  // commodity ETF is non-equity and is not given the 20.8% STCG rate or the
+  // ₹1.25L LTCG exemption; its tax depends on the investor's slab.
+  const equityHoldings = holdings.filter((h) => h.assetClass !== "commodity_etf");
+
   const grossStcgGainsInr = round2(
-    holdings.reduce((s, h) => s + Math.max(0, h.shortTermPnl), 0),
+    equityHoldings.reduce((s, h) => s + Math.max(0, h.shortTermPnl), 0),
   );
   const shortTermLossesInr = round2(
-    holdings.reduce((s, h) => s + Math.max(0, -h.shortTermPnl), 0),
+    equityHoldings.reduce((s, h) => s + Math.max(0, -h.shortTermPnl), 0),
   );
-  const netStcgTaxableInr = round2(Math.max(0, grossStcgGainsInr - shortTermLossesInr));
 
   const grossLtcgGainsInr = round2(
-    holdings.reduce((s, h) => s + Math.max(0, h.longTermPnl), 0),
+    equityHoldings.reduce((s, h) => s + Math.max(0, h.longTermPnl), 0),
   );
   const longTermLossesInr = round2(
-    holdings.reduce((s, h) => s + Math.max(0, -h.longTermPnl), 0),
+    equityHoldings.reduce((s, h) => s + Math.max(0, -h.longTermPnl), 0),
   );
-  const netLtcgBeforeExemptionInr = round2(
-    Math.max(0, grossLtcgGainsInr - longTermLossesInr),
-  );
+
+  // Section 70 set-off: short-term losses reduce STCG first (higher rate);
+  // only the excess then offsets LTCG. Long-term losses offset LTCG only.
+  const stclUsedAgainstStcg = Math.min(shortTermLossesInr, grossStcgGainsInr);
+  const netStcgTaxableInr = round2(grossStcgGainsInr - stclUsedAgainstStcg);
+  const excessStcl = round2(shortTermLossesInr - stclUsedAgainstStcg);
+  const ltclUsedAgainstLtcg = Math.min(longTermLossesInr, grossLtcgGainsInr);
+  const ltcgAfterLtcl = round2(grossLtcgGainsInr - ltclUsedAgainstLtcg);
+  const stclAgainstLtcgInr = round2(Math.min(excessStcl, ltcgAfterLtcl));
+  const netLtcgBeforeExemptionInr = round2(ltcgAfterLtcl - stclAgainstLtcgInr);
   const taxableLtcgInr = round2(Math.max(0, netLtcgBeforeExemptionInr - LTCG_EXEMPTION_INR));
 
   const unoffsetStcgTaxInr = round2((netStcgTaxableInr * STCG_RATE_PCT) / 100);
   const ltcgTaxInr = round2((taxableLtcgInr * LTCG_RATE_PCT) / 100);
 
   // ── Harvesting: only losses that actually reduce a tax bill survive STT ──
-  const lossRows = holdings
+  const lossRows = equityHoldings
     .filter((h) => h.shortTermPnl < 0)
     .map((h) => {
       const lossInr = Math.abs(h.shortTermPnl);
       const sttInr = round2((h.currentValue * h.sttPct) / 100);
-      const taxOffsetInr = round2((lossInr * STCG_RATE_PCT) / 100);
       return {
         symbol: h.symbol,
         isin: h.isin,
@@ -188,39 +206,40 @@ export function computeTax(rows: TaxHoldingInput[]): TaxSummary {
         lossInr,
         currentValue: h.currentValue,
         sttInr,
-        taxOffsetInr,
-        netSavingInr: round2(taxOffsetInr - sttInr),
-        reason:
-          h.assetClass === "commodity_etf"
-            ? "Short-term loss; no delivery STT on this non-equity ETF."
-            : "Short-term loss; selling incurs 0.1% delivery STT.",
+        taxOffsetInr: 0,
+        netSavingInr: 0,
+        reason: "Short-term loss; selling incurs 0.1% delivery STT.",
       };
     })
-    .sort((a, b) => b.netSavingInr - a.netSavingInr);
+    .sort((a, b) => b.lossInr - a.lossInr);
 
-  let remainingOffset = netStcgTaxableInr;
+  let remainingStcgOffset = netStcgTaxableInr;
+  let remainingLtcgOffset = taxableLtcgInr;
   const harvestRows: HarvestRow[] = [];
   let grossTaxSavingsInr = 0;
   let sttCostInr = 0;
   for (const row of lossRows) {
-    if (remainingOffset <= 0) break;
-    if (row.netSavingInr <= 0) continue;
-    const offsetableLoss = Math.min(row.lossInr, remainingOffset);
-    const offset = round2((offsetableLoss * STCG_RATE_PCT) / 100);
+    if (remainingStcgOffset <= 0 && remainingLtcgOffset <= 0) break;
+    const offsetStcgLoss = Math.min(row.lossInr, remainingStcgOffset);
+    const offsetLtcgLoss = Math.min(Math.max(0, row.lossInr - offsetStcgLoss), remainingLtcgOffset);
+    const offset = round2(
+      (offsetStcgLoss * STCG_RATE_PCT) / 100 + (offsetLtcgLoss * LTCG_RATE_PCT) / 100,
+    );
     const net = round2(offset - row.sttInr);
     if (net <= 0) continue;
     harvestRows.push({ ...row, taxOffsetInr: offset, netSavingInr: net });
     grossTaxSavingsInr += offset;
     sttCostInr += row.sttInr;
-    remainingOffset = round2(remainingOffset - offsetableLoss);
+    remainingStcgOffset = round2(remainingStcgOffset - offsetStcgLoss);
+    remainingLtcgOffset = round2(remainingLtcgOffset - offsetLtcgLoss);
   }
 
   const harvestableStLossInr = round2(lossRows.reduce((s, r) => s + r.lossInr, 0));
   const harvestableLtLossInr = round2(
-    holdings.reduce((s, h) => s + Math.max(0, -h.longTermPnl), 0),
+    equityHoldings.reduce((s, h) => s + Math.max(0, -h.longTermPnl), 0),
   );
 
-  const shortTermWinners: ShortTermWinner[] = holdings
+  const shortTermWinners: ShortTermWinner[] = equityHoldings
     .filter((h) => h.qtyShortTerm > 0 && h.shortTermPnl >= ST_WINNER_WATCH_INR)
     .sort((a, b) => b.shortTermPnl - a.shortTermPnl)
     .map((h) => ({
@@ -248,6 +267,7 @@ export function computeTax(rows: TaxHoldingInput[]): TaxSummary {
     netStcgTaxableInr,
     grossLtcgGainsInr,
     longTermLossesInr,
+    stclAgainstLtcgInr,
     netLtcgBeforeExemptionInr,
     taxableLtcgInr,
     ltcgExemptionInr: LTCG_EXEMPTION_INR,
@@ -267,6 +287,6 @@ export function computeTax(rows: TaxHoldingInput[]): TaxSummary {
     etfFlags,
     tenureCoveragePct: round2(tenureCoveragePct),
     disclaimer:
-      "Estimate only, not tax advice. Same-scrip repurchase around a loss sale can attract scrutiny; the 0.1% delivery STT is non-deductible and is netted here. Confirm every number with a chartered accountant before acting.",
+      "Estimate only, not tax advice. Rates include 4% health & education cess; surcharge is not modelled because it depends on your total income. Where lot data is missing, P&L is split pro-rata by quantity — actual lot dates and cost basis decide the split. Commodity ETFs follow non-equity rules and are excluded from this equity estimate. Same-scrip repurchase around a loss sale can attract scrutiny; the 0.1% delivery STT is non-deductible and is netted here. Confirm every number with a chartered accountant before acting.",
   };
 }

@@ -182,6 +182,19 @@ async function main() {
     `without=${unauthorized.status} with=${authorized.status}`,
   );
 
+  const previousNodeEnv = process.env.NODE_ENV;
+  delete process.env.NIVESHLENS_MCP_TOKEN;
+  Object.assign(process.env, { NODE_ENV: "production" });
+  const failClosed = await rpc({ jsonrpc: "2.0", id: 9, method: "initialize" });
+  Object.assign(process.env, { NODE_ENV: previousNodeEnv });
+  if (previous === undefined) delete process.env.NIVESHLENS_MCP_TOKEN;
+  else process.env.NIVESHLENS_MCP_TOKEN = previous;
+  check(
+    "Production fail-closed when token is unset",
+    failClosed.status === 401,
+    `status=${failClosed.status}`,
+  );
+
   console.log(`\n${passed}/${passed + failed} MCP checks passed${failed === 0 ? "" : " · FAILURES ABOVE"}\n`);
   process.exit(failed === 0 ? 0 : 1);
 }

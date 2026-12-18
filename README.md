@@ -13,7 +13,7 @@ AI portfolio risk checkup and citation-backed earnings radar for Indian retail i
 5. **Contagion X-ray** — zero-LLM true-economic exposure, five macro shocks, and deterministic ETF bypass (gold/silver → bullion, index ETFs → Nifty beta).
 6. **IPO accountability** — SEBI Reg-32 Annex A utilisation reconciled to ±0.5%, plus exchange-notice lock-in tranches and ADV-based overhang.
 7. **Promise vs delivery** — hard commitments and soft aspirations kept separate; a promise is never marked missed without a later filing.
-8. **FY26–27 tax math** — STCG 20.8%, LTCG 12.5% above ₹1.25L, STT-netted harvesting, ETF treatment, no advice.
+8. **FY26–27 tax math** — STCG 20.8%, LTCG 13% (12.5% + 4% cess) above ₹1.25L, short-term-loss set-off against STCG then LTCG, STT-netted harvesting, non-equity commodity ETF exclusion, no advice.
 9. **Sample workspace** — one click loads a real Kite holdings export from `public/sample-zerodha.xlsx` with the Client ID masked to `SAMPLE-KITE`, parsed through the same `POST /api/analyze-portfolio` path as an upload and labelled `SAMPLE PORTFOLIO` in the identity bar.
 10. **Public eval report** — `/evals` renders the artefact written by `npm run eval` and the 50-case `npm run eval:observatory`: kill criteria, retrieval/model ablations, a 30-probe red team and a ₹/MAU calculator.
 
@@ -22,7 +22,7 @@ AI portfolio risk checkup and citation-backed earnings radar for Indian retail i
 - **No model does maths.** `lib/riskEngine.ts` is the only producer of money/risk numbers. The model only extracts quotes.
 - **No quote, no bullet.** `lib/verify.ts` accepts a quote only if it is a literal substring of the retrieved chunk (after whitespace/typography normalisation, with a punctuation-insensitive fallback for OCR artefacts). Page numbers come from the chunk, never from the model; a wrong model page is corrected and counted.
 - **Hard SEBI guardrail.** `lib/guardrail.ts` blocks buy/sell/hold/target-price/stop-loss intent before retrieval and redirects to factual output.
-- **Deterministic absence gate.** Before any answer call, `lib/agents.ts` checks whether the question's content words actually appear in the retrieved excerpts. If fewer than half do, it returns "Not mentioned in this quarter's filing" instead of letting a model pattern-match an unrelated sentence.
+- **Deterministic absence gate.** Before any answer call, `lib/agents.ts` checks whether the question's content words actually appear in the retrieved excerpts. If fewer than half do, it returns "Not found in the retrieved excerpts." instead of letting a model pattern-match an unrelated sentence.
 - **No mocked fallbacks.** `lib/llm.ts` tries `gemini-3.5-flash-lite` → Groq `openai/gpt-oss-120b` → OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free`, validating each hop with Zod. If all three fail, the API returns an honest error instead of an invented answer.
 - **Broker isolation.** Only `lib/parser.ts` knows the Zerodha layout.
 
@@ -38,6 +38,8 @@ cp .env.example .env.local   # fill in the keys
 ```
 
 Required environment variables: `DATABASE_URL`, `LLAMA_CLOUD_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` (model IDs are optional and default to the locked chain). `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` are accepted for parity with the Supabase project; the server connects through `DATABASE_URL`.
+
+Public API routes are protected by DB-backed per-IP minute/day limits and shared daily request budgets. On Vercel, outbound model calls are also bounded by a shared daily call budget (`LLM_DAILY_CALL_CAP`, default 800; per-provider overrides `LLM_DAILY_CALL_CAP_GEMINI`, `_GROQ`, `_OPENROUTER`, `_CLOUDFLARE`). Local scripts and GitHub Actions ETL are outside that budget unless `LLM_BUDGET_ENFORCE=1` is set; `RATE_LIMIT_DISABLED=1` and `LLM_BUDGET_DISABLED=1` are explicit local escape hatches.
 
 ## Scripts
 
@@ -79,7 +81,7 @@ Daily prices apply `PRICE_RETENTION_DAYS` (default 90; `0` keeps everything). Th
 
 ## MCP
 
-The header's **MCP Server** panel shows the exact endpoint and copy-paste configs for Claude Code, Cursor, VS Code and stdio-only clients. `POST /api/mcp` implements `initialize`, `tools/list`, `tools/call` and `ping`; notifications return `202`. Set `NIVESHLENS_MCP_TOKEN` to require `Authorization: Bearer <token>` — when unset, requests are allowed (local dev). Every tool call is a Postgres read that carries page-level citations; unindexed symbols return `status: "unindexed"` rather than an estimate.
+The header's **MCP Server** panel shows the exact endpoint and copy-paste configs for Claude Code, Cursor, VS Code and stdio-only clients. `POST /api/mcp` implements `initialize`, `tools/list`, `tools/call` and `ping`; notifications return `202`. Set `NIVESHLENS_MCP_TOKEN` to require `Authorization: Bearer <token>` — when unset, production fails closed (`MCP_REQUIRE_TOKEN=1` enforces the same locally) while plain local dev remains open for convenience. Every tool call is a Postgres read that carries page-level citations; unindexed symbols return `status: "unindexed"` rather than an estimate.
 
 ## Corpus
 

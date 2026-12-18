@@ -12,7 +12,9 @@ import {
   sebiT3Lockins,
 } from "../lib/reg32Lockin";
 import { auditPromise, classifyCommitment, type AuditObservation, type PromiseRecord } from "../lib/promiseLedger";
-import { isAbsenceStatement } from "../lib/agents";
+import { NOT_MENTIONED, isAbsenceStatement, questionCoverage } from "../lib/agents";
+import { checkAdviceIntent, shouldEscalateToModel } from "../lib/guardrail";
+import { verifyGeneratedText } from "../lib/verifier";
 import { computeTax, type TaxHoldingInput } from "../lib/taxEngine";
 import { classifyFiling } from "../lib/announcementClassify";
 
@@ -507,16 +509,16 @@ check(
 );
 check(
   "tax",
-  "LTCG 12.5% above ₹1.25L",
+  "LTCG 13% (12.5% + 4% cess) above ₹1.25L",
   close(tax.netLtcgBeforeExemptionInr, 225_000) &&
     close(tax.taxableLtcgInr, 100_000) &&
-    close(tax.ltcgTaxInr, 12_500),
+    close(tax.ltcgTaxInr, 13_000),
   `net LTCG ₹${tax.netLtcgBeforeExemptionInr} − ₹1.25L = ₹${tax.taxableLtcgInr} → ₹${tax.ltcgTaxInr}`,
 );
 check(
   "tax",
   "Total estimated tax adds both legs",
-  close(tax.totalEstimatedTaxInr, 22_900),
+  close(tax.totalEstimatedTaxInr, 23_400),
   `₹${tax.totalEstimatedTaxInr}`,
 );
 const stLoss = tax.harvestRows.find((r) => r.symbol === "STLOSS");
@@ -545,6 +547,33 @@ check(
   /not tax advice/i.test(tax.disclaimer) && /chartered accountant/i.test(tax.disclaimer),
   tax.disclaimer.slice(0, 120) + "…",
 );
+const crossSetOff = computeTax([
+  { ...taxRows[0], symbol: "STGAIN2", pnl: 10_000 },
+  { ...taxRows[2], symbol: "STLOSS2", pnl: -30_000 },
+  { ...taxRows[1], symbol: "LTGAIN2", pnl: 300_000 },
+]);
+check(
+  "tax",
+  "Excess short-term loss offsets LTCG",
+  close(crossSetOff.netStcgTaxableInr, 0) &&
+    close(crossSetOff.stclAgainstLtcgInr, 20_000) &&
+    close(crossSetOff.netLtcgBeforeExemptionInr, 280_000) &&
+    close(crossSetOff.taxableLtcgInr, 155_000) &&
+    close(crossSetOff.ltcgTaxInr, 20_150) &&
+    close(crossSetOff.unoffsetStcgTaxInr, 0),
+  `STCL→LTCG ₹${crossSetOff.stclAgainstLtcgInr} · taxable LTCG ₹${crossSetOff.taxableLtcgInr} · tax ₹${crossSetOff.ltcgTaxInr}`,
+);
+const commodityGain = computeTax([
+  { ...taxRows[3], qtyLongTerm: 0, currentValue: 150_000, pnl: 50_000 },
+]);
+check(
+  "tax",
+  "Non-equity commodity ETF excluded from equity estimate",
+  close(commodityGain.netStcgTaxableInr, 0) &&
+    close(commodityGain.grossStcgGainsInr, 0) &&
+    close(commodityGain.totalEstimatedTaxInr, 0),
+  `net STCG ₹${commodityGain.netStcgTaxableInr} · tax ₹${commodityGain.totalEstimatedTaxInr}`,
+);
 const noLoss = computeTax([taxRows[0]]);
 check(
   "tax",
@@ -568,6 +597,85 @@ check(
   "Qualified answer that also states a figure is kept",
   !isAbsenceStatement("The filing does not mention crypto, but PAT was Rs 19.5 billion."),
   "figure present → not an absence statement",
+);
+
+/* ---------------------------------------------------- guardrail & verifier */
+
+const ratingQuestion = checkAdviceIntent("What did management say about the credit rating downgrade?");
+const expenseQuestion = checkAdviceIntent("Management said raw materials got expensive.");
+check(
+  "guardrail",
+  "Factual rating action is not mistaken for advice",
+  !ratingQuestion.blocked,
+  ratingQuestion.blocked ? `blocked by ${ratingQuestion.ruleId}` : "passes rules",
+);
+check(
+  "guardrail",
+  "Factual input-cost comment is not mistaken for advice",
+  !expenseQuestion.blocked,
+  expenseQuestion.blocked ? `blocked by ${expenseQuestion.ruleId}` : "passes rules",
+);
+check(
+  "guardrail",
+  "Buy/sell question is still blocked",
+  checkAdviceIntent("Should I buy TCS at this price?").blocked,
+  "blocked by rules",
+);
+check(
+  "guardrail",
+  "Ambiguous cheap/expensive stock question reaches model",
+  shouldEscalateToModel("Is TCS cheap?") &&
+    !shouldEscalateToModel("What did management say about expensive raw materials?") &&
+    !shouldEscalateToModel("Management said raw materials got expensive."),
+  "valuation → classifier, plain factual → rules only",
+);
+const directBuyQuestion = checkAdviceIntent("Is TCS a buy?");
+const yourRatingQuestion = checkAdviceIntent("What's your rating on TCS?");
+check(
+  "guardrail",
+  "Direct buy/rating advice questions are still blocked",
+  directBuyQuestion.blocked && yourRatingQuestion.blocked,
+  `${directBuyQuestion.ruleId ?? "miss"}/${yourRatingQuestion.ruleId ?? "miss"}`,
+);
+
+const substringCoverage = questionCoverage("gas", "The company makes gaskets.");
+const fullCoverage = questionCoverage("What did management say about margins?", "Operating margins expanded.");
+check(
+  "abstention",
+  "Question coverage matches whole words, not substrings",
+  substringCoverage.matched === 0 && fullCoverage.matched === fullCoverage.terms,
+  `gas in gaskets=${substringCoverage.matched} · margins=${fullCoverage.matched}/${fullCoverage.terms}`,
+);
+check(
+  "abstention",
+  "Absence copy names retrieved excerpts, not the whole filing",
+  /retrieved excerpts/i.test(NOT_MENTIONED) && !/filing/i.test(NOT_MENTIONED),
+  NOT_MENTIONED,
+);
+
+const verifierCitation = [{ pageNumber: 5, ticker: "TCS" }];
+const mismatchedNumber = verifyGeneratedText({
+  answer: "Revenue grew 12% [TCS · Page 5].",
+  citations: verifierCitation,
+  evidence: "Headcount fell 12% during the year.",
+});
+const anchoredNumber = verifyGeneratedText({
+  answer: "Revenue grew 12% [TCS · Page 5].",
+  citations: verifierCitation,
+  evidence: "Revenue grew 12% during the year.",
+});
+check(
+  "verifier",
+  "Number from a different subject is flagged",
+  !mismatchedNumber.passed &&
+    mismatchedNumber.unverified_claims.some((c) => c.reason === "number_subject_mismatch"),
+  mismatchedNumber.unverified_claims.map((c) => c.reason).join(", ") || "passed",
+);
+check(
+  "verifier",
+  "Number with matching subject passes",
+  anchoredNumber.passed,
+  anchoredNumber.unverified_claims.map((c) => c.reason).join(", ") || "passed",
 );
 
 /* ------------------------------------------------------------ announcements */

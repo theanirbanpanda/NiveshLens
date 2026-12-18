@@ -3,12 +3,21 @@ import { askPortfolioQuestion } from "@/lib/agents";
 import { AllProvidersFailed } from "@/lib/llm";
 import { isDatabaseUnavailable } from "@/lib/db";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
+import { dailyBudgetResponse, enforceRateLimit, isDailyBudgetFailure } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 export async function POST(request: Request) {
+  const limited = await enforceRateLimit(request, {
+    scope: "ask",
+    perMinute: 15,
+    perDayIp: 150,
+    globalGroup: "llm",
+    globalPerDay: 500,
+  });
+  if (limited) return limited;
   let json: unknown;
   try {
     json = await readJsonBody(request);
@@ -60,6 +69,9 @@ export async function POST(request: Request) {
         },
         { status: 503 },
       );
+    }
+    if (isDailyBudgetFailure(err)) {
+      return dailyBudgetResponse();
     }
     if (err instanceof AllProvidersFailed) {
       return NextResponse.json(

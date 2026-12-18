@@ -11,6 +11,7 @@ import { fundamentalsForTickers } from "@/lib/stockIntel";
 import { isDatabaseUnavailable } from "@/lib/db";
 import { fetchLiveQuotes, quoteDate } from "@/lib/liveQuotes";
 import { applyPrices, repriceFromLatestClose } from "@/lib/marketReprice";
+import { enforceRateLimit } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,6 +61,14 @@ function readControls(form: FormData): {
 }
 
 export async function POST(request: Request) {
+  const limited = await enforceRateLimit(request, {
+    scope: "analyze-portfolio",
+    perMinute: 10,
+    perDayIp: 80,
+    globalGroup: "compute",
+    globalPerDay: 500,
+  });
+  if (limited) return limited;
   let form: FormData;
   try {
     form = await request.formData();
