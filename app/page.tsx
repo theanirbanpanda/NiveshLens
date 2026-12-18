@@ -330,6 +330,15 @@ export default function HomePage() {
     setTab("overview");
     scanningRef.current = new Set();
   }
+  const clearDataRef = useRef<() => void>(() => {});
+  clearDataRef.current = clearData;
+
+  // Clicking the NiveshLens brand resets the workspace to the landing page.
+  useEffect(() => {
+    const handler = () => clearDataRef.current();
+    window.addEventListener("nivesh:go-home", handler);
+    return () => window.removeEventListener("nivesh:go-home", handler);
+  }, []);
 
   // The feed's footer action jumps into Ask AI with the filing already named,
   // so the answer starts from this disclosure rather than a blank box.

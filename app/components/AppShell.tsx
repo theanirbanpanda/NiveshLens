@@ -54,24 +54,41 @@ function BrandMark() {
   );
 }
 
+function BrandLink({ onHome }: { onHome: (event: React.MouseEvent<HTMLAnchorElement>) => void }) {
+  return (
+    <Link
+      href="/"
+      onClick={onHome}
+      aria-label="NiveshLens — go to landing page"
+      className="flex items-center gap-2.5 text-left"
+    >
+      <BrandMark />
+      <span className="text-[15px] font-semibold tracking-tight text-main">NiveshLens</span>
+    </Link>
+  );
+}
+
 /**
  * Calm fintech shell: a 220 px sidebar holding exactly the five investor
  * views, a sticky header with the active portfolio identity and quiet utility
- * actions, and the content column. The theme toggle and the mobile drawer are
- * the only interactive chrome here; all portfolio state stays in the page.
+ * actions, and the content column. The sidebar only exists while a portfolio
+ * is loaded; the empty landing page and a fresh /evals visit run full-width
+ * with the brand mark in the header. The theme toggle and the mobile drawer
+ * are the only interactive chrome here; all portfolio state stays in the page.
  */
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { data, tab, setTab } = useWorkspaceState();
+  const { data, setData, tab, setTab, setNewlyIndexed, setScan } = useWorkspaceState();
   const { hasPortfolio } = usePortfolioPresence();
   const [menuOpen, setMenuOpen] = useState(false);
 
   const onEvals = pathname?.startsWith("/evals") ?? false;
+  const showSidebar = Boolean(data);
 
   useEffect(() => {
     setMenuOpen(false);
-  }, [pathname]);
+  }, [pathname, showSidebar]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -84,6 +101,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   function openUpload() {
     window.dispatchEvent(new Event("nivesh:upload"));
+  }
+
+  // The brand mark always returns to the empty landing page, from any route
+  // and even when a workspace portfolio is still in memory. The page listener
+  // clears its local drawer/flag state; the shared workspace resets here so
+  // it also works when /evals is mounted without the page.
+  function goHome(event: React.MouseEvent<HTMLAnchorElement>) {
+    event.preventDefault();
+    window.dispatchEvent(new Event("nivesh:go-home"));
+    setData(null);
+    setTab("overview");
+    setNewlyIndexed(new Set());
+    setScan({});
+    setMenuOpen(false);
+    if (pathname !== "/") router.push("/");
   }
 
   function goTo(next: WorkspaceTab) {
@@ -117,7 +149,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen">
       {/* Mobile backdrop */}
-      {menuOpen && (
+      {showSidebar && menuOpen && (
         <button
           aria-label="Close navigation"
           onClick={() => setMenuOpen(false)}
@@ -125,108 +157,113 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         />
       )}
 
-      {/* Sidebar */}
-      <aside
-        className={`app-sidebar no-print fixed inset-y-0 left-0 z-50 flex w-[220px] flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
-          menuOpen ? "translate-x-0" : "-translate-x-full"
-        }`}
-        aria-label="Primary navigation"
-      >
-        <div className="flex flex-col gap-7 p-4">
-          <div className="flex items-center justify-between px-2 pt-1">
-            <Link href="/" className="flex items-center gap-2.5 text-left">
-              <BrandMark />
-              <span className="text-[15px] font-semibold tracking-tight text-main">NiveshLens</span>
-            </Link>
-            <button
-              onClick={() => setMenuOpen(false)}
-              className="icon-btn lg:hidden"
-              aria-label="Close navigation"
-            >
-              <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
+      {/* Sidebar: only exists once a portfolio (sample or upload) is loaded */}
+      {showSidebar && (
+        <aside
+          className={`app-sidebar no-print fixed inset-y-0 left-0 z-50 flex w-[220px] flex-col justify-between transition-transform duration-200 lg:translate-x-0 ${
+            menuOpen ? "translate-x-0" : "-translate-x-full"
+          }`}
+          aria-label="Primary navigation"
+        >
+          <div className="flex flex-col gap-7 p-4">
+            <div className="flex items-center justify-between px-2 pt-1">
+              <BrandLink onHome={goHome} />
+              <button
+                onClick={() => setMenuOpen(false)}
+                className="icon-btn lg:hidden"
+                aria-label="Close navigation"
+              >
+                <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
 
-          <nav className="flex flex-col gap-1" aria-label="Workspace sections">
-            {NAV.map((item) => {
-              const active = !onEvals && tab === item.id;
-              return (
+            <nav className="flex flex-col gap-1" aria-label="Workspace sections">
+              {NAV.map((item) => {
+                const active = !onEvals && tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => goTo(item.id)}
+                    aria-current={active ? "page" : undefined}
+                    className={`nav-btn flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-[13.5px] ${
+                      active ? "active" : ""
+                    }`}
+                  >
+                    <svg
+                      className="h-[18px] w-[18px] shrink-0 opacity-80"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      viewBox="0 0 24 24"
+                      aria-hidden
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" d={item.path} />
+                    </svg>
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        </aside>
+      )}
+
+      {/* Main column */}
+      <div className={`flex min-h-screen flex-col ${showSidebar ? "lg:pl-[220px]" : ""}`}>
+        <header className="app-header no-print sticky top-0 z-30 flex h-16 items-center justify-between gap-3 px-4 sm:px-8">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {showSidebar ? (
+              <>
                 <button
-                  key={item.id}
-                  onClick={() => goTo(item.id)}
-                  aria-current={active ? "page" : undefined}
-                  className={`nav-btn flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-[13.5px] ${
-                    active ? "active" : ""
-                  }`}
+                  onClick={() => setMenuOpen(true)}
+                  className="icon-btn -ml-1.5 lg:hidden"
+                  aria-label="Open navigation"
                 >
+                  <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onEvals) router.push("/");
+                    else openUpload();
+                  }}
+                  className="group flex min-w-0 items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs shadow-[var(--shadow-card)] transition hover:border-[var(--border-focus)]"
+                  title={onEvals ? "Back to the active workspace" : "Active portfolio — upload or switch file"}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      data ? "bg-emerald-500" : "bg-[var(--border-focus)]"
+                    }`}
+                    aria-hidden
+                  />
+                  <span className="truncate font-medium text-main">
+                    <span className="sm:hidden">{shortIdentity}</span>
+                    <span className="hidden sm:inline">{identity}</span>
+                  </span>
                   <svg
-                    className="h-[18px] w-[18px] shrink-0 opacity-80"
+                    className="h-3 w-3 shrink-0 text-dim transition group-hover:text-main"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="1.6"
+                    strokeWidth="1.8"
                     viewBox="0 0 24 24"
                     aria-hidden
                   >
-                    <path strokeLinecap="round" strokeLinejoin="round" d={item.path} />
+                    {onEvals ? (
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
+                    ) : (
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+                    )}
                   </svg>
-                  <span>{item.label}</span>
                 </button>
-              );
-            })}
-          </nav>
-        </div>
-      </aside>
-
-      {/* Main column */}
-      <div className="flex min-h-screen flex-col lg:pl-[220px]">
-        <header className="app-header no-print sticky top-0 z-30 flex h-16 items-center justify-between gap-3 px-4 sm:px-8">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              onClick={() => setMenuOpen(true)}
-              className="icon-btn -ml-1.5 lg:hidden"
-              aria-label="Open navigation"
-            >
-              <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (onEvals) router.push("/");
-                else openUpload();
-              }}
-              className="group flex min-w-0 items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs shadow-[var(--shadow-card)] transition hover:border-[var(--border-focus)]"
-              title={onEvals ? "Back to the active workspace" : "Active portfolio — upload or switch file"}
-            >
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  data ? "bg-emerald-500" : "bg-[var(--border-focus)]"
-                }`}
-                aria-hidden
-              />
-              <span className="truncate font-medium text-main">
-                <span className="sm:hidden">{shortIdentity}</span>
-                <span className="hidden sm:inline">{identity}</span>
-              </span>
-              <svg
-                className="h-3 w-3 shrink-0 text-dim transition group-hover:text-main"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                viewBox="0 0 24 24"
-                aria-hidden
-              >
-                {onEvals ? (
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
-                ) : (
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
-                )}
-              </svg>
-            </button>
+              </>
+            ) : (
+              <BrandLink onHome={goHome} />
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
