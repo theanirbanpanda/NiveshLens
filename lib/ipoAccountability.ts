@@ -77,46 +77,46 @@ export async function loadIpoAccountability(
     0,
   );
 
-  const lockinRows = await query<LockinRow>(
-    `select isin, listing_date::text as listing_date, unlock_date::text as unlock_date,
-            unlock_type, unlocking_shares::text as unlocking_shares, equity_pct::text as equity_pct,
-            date_source, source_note, source_url
-       from ipo_lockins
-      where isin = any($1::text[])
-      order by unlock_date`,
-    [isins],
-  );
-
-  const utilizationRows = await query<UtilizationRow>(
-    `select isin, fiscal_period, source_doc_id, object_name,
-            original_allocation_cr::text, revised_allocation_cr::text,
-            utilized_cumulative_cr::text, unutilized_cr::text,
-            deviation_flag, monitoring_agency_remarks
-       from ipo_proceeds_utilization
-      where isin = any($1::text[])
-      order by isin, fiscal_period desc, id`,
-    [isins],
-  );
-
-  const priceRows = await query<{ isin: string; close: string }>(
-    `select distinct on (isin) isin, close::text as close
-       from eod_prices
-      where isin = any($1::text[]) and close is not null
-      order by isin, trade_date desc`,
-    [isins],
-  );
-  const advRows = await query<{ isin: string; adv: string | null; sessions: string }>(
-    `select isin, avg(volume)::text as adv, count(*)::text as sessions
-       from (
-         select isin, volume, trade_date,
-                row_number() over (partition by isin order by trade_date desc) as rn
-           from eod_prices
-          where isin = any($1::text[]) and volume is not null and volume > 0
-       ) recent
-      where rn <= 20
-      group by isin`,
-    [isins],
-  );
+  const [lockinRows, utilizationRows, priceRows, advRows] = await Promise.all([
+    query<LockinRow>(
+      `select isin, listing_date::text as listing_date, unlock_date::text as unlock_date,
+              unlock_type, unlocking_shares::text as unlocking_shares, equity_pct::text as equity_pct,
+              date_source, source_note, source_url
+         from ipo_lockins
+        where isin = any($1::text[])
+        order by unlock_date`,
+      [isins],
+    ),
+    query<UtilizationRow>(
+      `select isin, fiscal_period, source_doc_id, object_name,
+              original_allocation_cr::text, revised_allocation_cr::text,
+              utilized_cumulative_cr::text, unutilized_cr::text,
+              deviation_flag, monitoring_agency_remarks
+         from ipo_proceeds_utilization
+        where isin = any($1::text[])
+        order by isin, fiscal_period desc, id`,
+      [isins],
+    ),
+    query<{ isin: string; close: string }>(
+      `select distinct on (isin) isin, close::text as close
+         from eod_prices
+        where isin = any($1::text[]) and close is not null
+        order by isin, trade_date desc`,
+      [isins],
+    ),
+    query<{ isin: string; adv: string | null; sessions: string }>(
+      `select isin, avg(volume)::text as adv, count(*)::text as sessions
+         from (
+           select isin, volume, trade_date,
+                  row_number() over (partition by isin order by trade_date desc) as rn
+             from eod_prices
+            where isin = any($1::text[]) and volume is not null and volume > 0
+         ) recent
+        where rn <= 20
+        group by isin`,
+      [isins],
+    ),
+  ]);
 
   const priceByIsin = new Map<string, number | null>();
   for (const row of priceRows) priceByIsin.set(row.isin, Number(row.close));

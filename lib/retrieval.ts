@@ -2,6 +2,7 @@ import { toPgVector, embedQuery } from "./embeddings";
 import { query } from "./db";
 import { manifestEntry } from "./corpus";
 import { instrumentBySymbol } from "./instrumentResolver";
+import { runAfterResponse } from "./background";
 
 export interface RetrievedChunk {
   chunkId: number;
@@ -82,22 +83,32 @@ export async function retrieve(
   precomputed?: number[],
 ): Promise<RetrievedChunk[]> {
   const upper = ticker.toUpperCase();
-  const isin = await resolveIsin(upper);
+  const isinPromise = resolveIsin(upper);
+  const vectorPromise = precomputed ? Promise.resolve(precomputed) : embedQuery(question);
+  // If the ticker has no canonical ISIN we return before awaiting the vector;
+  // mark the speculative embedding rejection as handled so an unindexed ticker
+  // cannot produce an unhandled rejection.
+  vectorPromise.catch(() => undefined);
+
+  const isin = await isinPromise;
   if (!isin) return []; // honest empty: no canonical instrument, no evidence
 
-  const vector = precomputed ?? (await embedQuery(question));
-  const rows = await query<Row>(
-    `select * from hybrid_search_chunks($1, $2::halfvec(768), $3::text[], $4)`,
-    [question, toPgVector(vector), [isin], k],
-  );
-  const source = await sourceFor(upper);
+  const vector = await vectorPromise;
+  const [rows, source] = await Promise.all([
+    query<Row>(
+      `select * from hybrid_search_chunks($1, $2::halfvec(768), $3::text[], $4)`,
+      [question, toPgVector(vector), [isin], k],
+    ),
+    sourceFor(upper),
+  ]);
 
   // LRU clock: reading a filing makes it recent. Best-effort, never fatal.
-  void query(`update filing_chunks set last_accessed_at = now() where isin = $1`, [isin]).catch(
-    () => undefined,
-  );
-  void query(`update indexed_stocks set last_accessed_at = now() where ticker = $1`, [upper]).catch(
-    () => undefined,
+  runAfterResponse(() =>
+    query(
+      `with chunks as (update filing_chunks set last_accessed_at = now() where isin = $1)
+       update indexed_stocks set last_accessed_at = now() where ticker = $2`,
+      [isin, upper],
+    ),
   );
 
   return rows.map((r) => ({

@@ -147,23 +147,24 @@ export function computeSurveillance(
 
 export async function instrumentsForHoldings(
   holdings: Array<{ isin?: string | null; symbol: string }>,
-): Promise<Map<string, InstrumentRow>> {  const isins = [...new Set(holdings.map((h) => h.isin?.toUpperCase()).filter(Boolean))] as string[];
+): Promise<Map<string, InstrumentRow>> {
+  const isins = [...new Set(holdings.map((h) => h.isin?.toUpperCase()).filter(Boolean))] as string[];
   const symbols = [...new Set(holdings.map((h) => h.symbol.toUpperCase()))];
   const out = new Map<string, InstrumentRow>();
 
-  if (isins.length > 0) {
-    const rows = await query<RawRow>(`${SELECT} where isin = any($1::text[])`, [isins]);
-    for (const r of rows) out.set(r.isin, map(r));
-  }
-  if (symbols.length > 0) {
-    const rows = await query<RawRow>(
-      `${SELECT} where upper(nse_symbol) = any($1::text[])`,
-      [symbols],
-    );
-    for (const r of rows) {
-      const key = (r.nse_symbol ?? "").toUpperCase();
-      if (key && !out.has(key)) out.set(key, map(r));
-    }
+  const [isinRows, symbolRows] = await Promise.all([
+    isins.length > 0
+      ? query<RawRow>(`${SELECT} where isin = any($1::text[])`, [isins])
+      : Promise.resolve([] as RawRow[]),
+    symbols.length > 0
+      ? query<RawRow>(`${SELECT} where upper(nse_symbol) = any($1::text[])`, [symbols])
+      : Promise.resolve([] as RawRow[]),
+  ]);
+
+  for (const r of isinRows) out.set(r.isin, map(r));
+  for (const r of symbolRows) {
+    const key = (r.nse_symbol ?? "").toUpperCase();
+    if (key && !out.has(key)) out.set(key, map(r));
   }
   return out;
 }

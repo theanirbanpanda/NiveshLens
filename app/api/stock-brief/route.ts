@@ -3,6 +3,7 @@ import { readBriefCache } from "@/lib/stockIntel";
 import { ingestOnDemand } from "@/lib/ingestOnDemand";
 import { AllProvidersFailed } from "@/lib/llm";
 import { isDatabaseUnavailable } from "@/lib/db";
+import { readJsonBody, isBodyTooLarge } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,12 +18,16 @@ export const maxDuration = 300;
  * full pipeline.
  */
 export async function POST(request: Request) {
-  let body: { ticker?: unknown };
+  let json: unknown;
   try {
-    body = (await request.json()) as { ticker?: unknown };
-  } catch {
+    json = await readJsonBody(request);
+  } catch (err) {
+    if (isBodyTooLarge(err)) {
+      return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
+    }
     return NextResponse.json({ error: "Send JSON: {\"ticker\":\"ASIANPAINT\"}" }, { status: 400 });
   }
+  const body = (json && typeof json === "object" ? json : {}) as { ticker?: unknown };
 
   const ticker = typeof body.ticker === "string" ? body.ticker.trim().toUpperCase() : "";
   if (!/^[A-Z0-9&-]{1,20}$/.test(ticker)) {
@@ -61,17 +66,22 @@ export async function POST(request: Request) {
       );
     }
     if (result.status === "error") {
+      const db = result.error === "database_unavailable";
+      if (!db) console.error("stock-brief ingestion failed", ticker, result.error);
       return NextResponse.json(
-        {
-          status: "error",
-          error: result.error === "database_unavailable" ? "DATABASE_UNAVAILABLE" : "BRIEF_FAILED",
-          detail: result.error,
-          message:
-            result.error === "database_unavailable"
-              ? "The transcript database is temporarily unavailable. Retry in a moment."
-              : "The stock could not be indexed, so no brief is shown rather than an unverified one.",
-        },
-        { status: result.error === "database_unavailable" ? 503 : 502 },
+        db
+          ? {
+              status: "error",
+              error: "DATABASE_UNAVAILABLE",
+              detail: "database_unavailable",
+              message: "The transcript database is temporarily unavailable. Retry in a moment.",
+            }
+          : {
+              status: "error",
+              error: "BRIEF_FAILED",
+              message: "The stock could not be indexed, so no brief is shown rather than an unverified one.",
+            },
+        { status: db ? 503 : 502 },
       );
     }
     if (!result.brief) {

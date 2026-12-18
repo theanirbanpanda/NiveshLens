@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { MCP_TOOLS, callMcpTool, McpToolError } from "@/lib/mcpServer";
+import { readJsonBody, isBodyTooLarge } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -66,8 +67,14 @@ export async function POST(request: Request): Promise<Response> {
 
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    body = await readJsonBody(request);
+  } catch (err) {
+    if (isBodyTooLarge(err)) {
+      return json(
+        { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body is too large." } },
+        413,
+      );
+    }
     return rpcError(null, -32700, "Parse error: request body must be valid JSON.");
   }
 

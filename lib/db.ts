@@ -27,11 +27,18 @@ function databaseUrl(): string {
 
 export function pool(): Pool {
   if (!globalForPg.__nlPool) {
+    const timeoutNumber = (name: string, fallback: number) => {
+      const parsed = Number(process.env[name]);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+    };
+    const statementTimeout = timeoutNumber("DB_STATEMENT_TIMEOUT_MS", 30_000);
     const created = new Pool({
       connectionString: databaseUrl(),
       max: 4,
       idleTimeoutMillis: 10_000,
-      connectionTimeoutMillis: 15_000,
+      connectionTimeoutMillis: timeoutNumber("DB_CONNECTION_TIMEOUT_MS", 10_000),
+      statement_timeout: statementTimeout,
+      query_timeout: timeoutNumber("DB_QUERY_TIMEOUT_MS", statementTimeout + 5_000),
       ssl: { rejectUnauthorized: false },
     });
     // An idle client can be dropped by the pooler (TLS reset). Without a

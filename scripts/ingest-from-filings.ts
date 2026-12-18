@@ -114,11 +114,22 @@ async function main() {
 
     // Never mix two documents in one (ticker, quarter) namespace: the natural
     // key would interleave their page numbers.
-    const existing = await query<{ chunk_id: number | null; doc_id: string | null }>(
-      `select min(id)::bigint as chunk_id, min(doc_id) as doc_id
-         from filing_chunks where ticker = $1 and quarter = $2`,
-      [ticker, quarter],
-    );
+    let existing: Array<{ chunk_id: number | null; doc_id: string | null }>;
+    try {
+      existing = await query<{ chunk_id: number | null; doc_id: string | null }>(
+        `select min(id)::bigint as chunk_id, min(doc_id) as doc_id
+           from filing_chunks where ticker = $1 and quarter = $2`,
+        [ticker, quarter],
+      );
+    } catch (err) {
+      summary.push({
+        ticker,
+        quarter,
+        chunks: 0,
+        status: `error:db:${err instanceof Error ? err.message.slice(0, 80) : String(err)}`,
+      });
+      continue;
+    }
     if (existing[0]?.chunk_id !== null && existing[0]?.chunk_id !== undefined) {
       if (existing[0].doc_id !== `FILING:${row.news_id}`) {
         summary.push({ ticker, quarter, chunks: 0, status: "skipped:quarter_occupied" });
@@ -155,36 +166,42 @@ async function main() {
 
     const docId = `FILING:${row.news_id}`;
     const title = `${company} — ${docType.replaceAll("_", " ")}${row.subject ? ` (${row.subject.slice(0, 120)})` : ""}`;
+    const pageNumbers = chunks.map((c) => c.page_number);
+    const chunkIndexes = chunks.map((c) => c.chunk_index);
+    const contents = chunks.map((c) => c.content);
+    const vectorStrings = vectors.map((v) => toPgVector(v));
     const client = await pool().connect();
     try {
       await client.query("begin");
-      for (let i = 0; i < chunks.length; i++) {
-        await client.query(
-          `insert into filing_chunks
-             (ticker, quarter, page_number, chunk_index, content, embedding, isin, doc_id,
-              doc_type, fiscal_period, contextual_content, last_accessed_at)
-           values ($1,$2,$3,$4,$5,$6::halfvec,$7,$8,$9,$10,$11, now())
-           on conflict (ticker, quarter, page_number, chunk_index)
-           do update set content = excluded.content, embedding = excluded.embedding,
-                         isin = excluded.isin, doc_id = excluded.doc_id,
-                         doc_type = excluded.doc_type, fiscal_period = excluded.fiscal_period,
-                         contextual_content = excluded.contextual_content,
-                         last_accessed_at = now()`,
-          [
-            ticker,
-            quarter,
-            chunks[i].page_number,
-            chunks[i].chunk_index,
-            chunks[i].content,
-            toPgVector(vectors[i]),
-            row.isin,
-            docId,
-            docType,
-            quarter,
-            contextual[i],
-          ],
-        );
-      }
+      await client.query(
+        `insert into filing_chunks
+           (ticker, quarter, page_number, chunk_index, content, embedding, isin, doc_id,
+            doc_type, fiscal_period, contextual_content, last_accessed_at)
+         select $1::text, $2::text, t.page_number, t.chunk_index, t.content,
+                t.embedding::halfvec(768), $7::text, $8::text, $9::text, $10::text,
+                t.contextual_content, now()
+           from unnest($3::int[], $4::int[], $5::text[], $6::text[], $11::text[])
+             as t(page_number, chunk_index, content, embedding, contextual_content)
+         on conflict (ticker, quarter, page_number, chunk_index)
+         do update set content = excluded.content, embedding = excluded.embedding,
+                       isin = excluded.isin, doc_id = excluded.doc_id,
+                       doc_type = excluded.doc_type, fiscal_period = excluded.fiscal_period,
+                       contextual_content = excluded.contextual_content,
+                       last_accessed_at = now()`,
+        [
+          ticker,
+          quarter,
+          pageNumbers,
+          chunkIndexes,
+          contents,
+          vectorStrings,
+          row.isin,
+          docId,
+          docType,
+          quarter,
+          contextual,
+        ],
+      );
       await client.query(
         `insert into documents
            (sha256, news_id, isin, ticker, doc_type, fiscal_period, page_count, chunk_count,

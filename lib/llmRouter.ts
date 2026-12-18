@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireEnv } from "./env";
 import { query } from "./db";
 import { scrubPII } from "./piiScrubber";
+import { runAfterResponse } from "./background";
 
 /**
  * Privacy-aware 4-tier LLM router with circuit breakers.
@@ -334,23 +335,58 @@ export interface TelemetryRow {
 
 export function recordTelemetry(row: TelemetryRow): void {
   if (!process.env.DATABASE_URL) return;
-  void query(
-    `insert into telemetry_runs
-       (route, provider, model, latency_ms, tokens_in, tokens_out, fallback_hop, verifier_status, degraded, detail)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
-    [
-      row.route ?? null,
-      row.provider ?? null,
-      row.model ?? null,
-      row.latencyMs ?? null,
-      row.tokensIn ?? null,
-      row.tokensOut ?? null,
-      row.fallbackHop ?? null,
-      row.verifierStatus ?? null,
-      row.degraded ?? false,
-      row.detail ? JSON.stringify(row.detail) : null,
-    ],
-  ).catch(() => undefined);
+  runAfterResponse(() =>
+    query(
+      `insert into telemetry_runs
+         (route, provider, model, latency_ms, tokens_in, tokens_out, fallback_hop, verifier_status, degraded, detail)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
+      [
+        row.route ?? null,
+        row.provider ?? null,
+        row.model ?? null,
+        row.latencyMs ?? null,
+        row.tokensIn ?? null,
+        row.tokensOut ?? null,
+        row.fallbackHop ?? null,
+        row.verifierStatus ?? null,
+        row.degraded ?? false,
+        row.detail ? JSON.stringify(row.detail) : null,
+      ],
+    ),
+  );
+}
+
+// Reuse SDK clients so keep-alive connections are not rebuilt on every hop.
+const geminiClients = new Map<string, GoogleGenerativeAI>();
+function geminiClient(apiKey: string): GoogleGenerativeAI {
+  let client = geminiClients.get(apiKey);
+  if (!client) {
+    client = new GoogleGenerativeAI(apiKey);
+    geminiClients.set(apiKey, client);
+  }
+  return client;
+}
+
+const openAiClients = new Map<string, OpenAI>();
+function openAiClient(provider: "groq" | "openrouter", apiKey: string): OpenAI {
+  const timeout = timeoutMs();
+  const key = `${provider}:${apiKey}:${timeout}`;
+  let client = openAiClients.get(key);
+  if (!client) {
+    client = new OpenAI({
+      apiKey,
+      baseURL: provider === "groq" ? "https://api.groq.com/openai/v1" : "https://openrouter.ai/api/v1",
+      timeout,
+      maxRetries: 0,
+      defaultHeaders:
+        provider === "openrouter"
+          ? { "HTTP-Referer": "https://niveshlens.vercel.app", "X-Title": "NiveshLens" }
+          : undefined,
+    });
+    if (openAiClients.size > 8) openAiClients.clear();
+    openAiClients.set(key, client);
+  }
+  return client;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -376,7 +412,7 @@ async function callGemini(
   schema: z.ZodTypeAny,
   opts: LLMCallOptions,
 ): Promise<HopOutput> {
-  const client = new GoogleGenerativeAI(requireEnv("GEMINI_API_KEY"));
+  const client = geminiClient(requireEnv("GEMINI_API_KEY"));
   const model = client.getGenerativeModel(
     { model: MODEL_CHAIN[0].model, systemInstruction: systemPrompt },
     { timeout: timeoutMs() },
@@ -429,16 +465,10 @@ async function callOpenAiCompatible(
   opts: LLMCallOptions,
 ): Promise<HopOutput> {
   const hop = MODEL_CHAIN.find((h) => h.provider === provider)!;
-  const client = new OpenAI({
-    apiKey: requireEnv(provider === "groq" ? "GROQ_API_KEY" : "OPENROUTER_API_KEY"),
-    baseURL: provider === "groq" ? "https://api.groq.com/openai/v1" : "https://openrouter.ai/api/v1",
-    timeout: timeoutMs(),
-    maxRetries: 0,
-    defaultHeaders:
-      provider === "openrouter"
-        ? { "HTTP-Referer": "https://niveshlens.vercel.app", "X-Title": "NiveshLens" }
-        : undefined,
-  });
+  const client = openAiClient(
+    provider,
+    requireEnv(provider === "groq" ? "GROQ_API_KEY" : "OPENROUTER_API_KEY"),
+  );
 
   // Groq's JSON mode rejects a request whose prompt never says "JSON". The
   // schemas already ask for JSON in most prompts; make it explicit otherwise.

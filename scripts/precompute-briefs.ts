@@ -4,7 +4,7 @@ import { loadEnv } from "../lib/env";
 import { pool, query, pingDatabase } from "../lib/db";
 import { listDocuments, manifest } from "../lib/corpus";
 import { fetchCompany } from "../lib/fetcher";
-import { generateStockBrief } from "../lib/agents";
+import { generateStockBrief, type StockBrief } from "../lib/agents";
 import { readBriefCache, writeBriefCache, type StockIntelPayload } from "../lib/stockIntel";
 
 /**
@@ -48,6 +48,11 @@ async function main() {
       Date.now() - Date.parse(existing.updatedAt) < 12 * 60 * 60 * 1000 &&
       existing.payload.brief;
 
+    if (fresh && !force) {
+      console.log(`${ticker}: brief cache fresh, reusing`);
+      continue;
+    }
+
     let fundamentals: unknown = doc.fundamentals ?? null;
     let announcements: unknown = doc.filings ?? [];
     let filings: unknown = [];
@@ -61,9 +66,9 @@ async function main() {
       console.log(`${ticker}: screener WARN ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    let brief = fresh ? existing!.payload.brief : null;
+    let brief: StockBrief | null = null;
     let briefError: string | undefined;
-    if (!brief && !skipBrief) {
+    if (!skipBrief) {
       try {
         const generated = await generateStockBrief(ticker);
         if (generated.status === "ok") brief = generated;
@@ -71,8 +76,6 @@ async function main() {
       } catch (err) {
         briefError = err instanceof Error ? err.message : String(err);
       }
-    } else if (fresh) {
-      console.log(`${ticker}: brief cache fresh, reusing`);
     }
 
     if (!brief) {
@@ -94,6 +97,8 @@ async function main() {
          fundamentals = excluded.fundamentals,
          filings = excluded.filings,
          status = 'indexed',
+         last_error = null,
+         retry_after = null,
          last_accessed_at = now(),
          updated_at = now()`,
       [
@@ -137,6 +142,8 @@ async function main() {
   }
 
   await query(`select trim_filing_corpus(300)`);
+  await query(`select cleanup_telemetry(30)`);
+  await query(`delete from query_cache where expires_at < now()`);
   console.log("precompute complete");
   await pool().end();
 }

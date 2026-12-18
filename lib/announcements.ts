@@ -2,6 +2,7 @@ import { query } from "./db";
 import { instrumentsForHoldings, stripBrokerSuffix, type InstrumentRow } from "./instrumentResolver";
 import { classifyFiling, cleanFilingText } from "./announcementClassify";
 import type { AnnouncementsResponse, PortfolioAnnouncement } from "./uiTypes";
+import { runAfterResponse } from "./background";
 
 /**
  * Live BSE corporate-announcement feed for the active portfolio.
@@ -50,6 +51,7 @@ interface BsePayload {
 /* ------------------------------------------------------------------ caching */
 
 const memory = new Map<string, { at: number; items: PortfolioAnnouncement[] }>();
+const MEMORY_CACHE_MAX = 500;
 
 function memoryGet(key: string): PortfolioAnnouncement[] | null {
   const hit = memory.get(key);
@@ -66,8 +68,22 @@ function memoryPeek(key: string): PortfolioAnnouncement[] | null {
   return memory.get(key)?.items ?? null;
 }
 
+function pruneMemory(): void {
+  const now = Date.now();
+  for (const [key, entry] of memory) {
+    if (now - entry.at > CACHE_TTL_MS) memory.delete(key);
+  }
+  while (memory.size > MEMORY_CACHE_MAX) {
+    const oldest = memory.keys().next().value;
+    if (oldest === undefined) break;
+    memory.delete(oldest);
+  }
+}
+
 function memorySet(key: string, items: PortfolioAnnouncement[]): void {
+  memory.delete(key);
   memory.set(key, { at: Date.now(), items });
+  pruneMemory();
 }
 
 /**
@@ -100,6 +116,31 @@ async function readDbCache(
   } catch {
     return null;
   }
+}
+
+/** Preload fresh cache rows for all scrips in one query instead of N reads. */
+async function preloadDbCache(
+  scrips: string[],
+  days: number,
+): Promise<Map<string, PortfolioAnnouncement[]>> {
+  const out = new Map<string, PortfolioAnnouncement[]>();
+  if (scrips.length === 0) return out;
+  try {
+    const rows = await query<{ scrip_code: string; payload: PortfolioAnnouncement[] }>(
+      `select scrip_code, payload
+         from announcement_cache
+        where scrip_code = any($1::text[])
+          and days = $2
+          and fetched_at > now() - interval '30 minutes'`,
+      [scrips, days],
+    );
+    for (const row of rows) {
+      if (Array.isArray(row.payload)) out.set(row.scrip_code, row.payload);
+    }
+  } catch {
+    // Optional table / database blip: live fetch still runs.
+  }
+  return out;
 }
 
 async function writeDbCache(scrip: string, days: number, items: PortfolioAnnouncement[]): Promise<void> {
@@ -532,6 +573,12 @@ export async function loadAnnouncements(
   const fetches = resolved.filter((h) => Boolean(h.scrip));
   const withoutScrip = resolved.filter((h) => !h.scrip);
 
+  // One batched cache read for every scrip that missed the in-process map.
+  const pendingCacheScrips = fetches
+    .filter((h) => !memoryGet(`${h.scrip}:${days}`))
+    .map((h) => h.scrip as string);
+  const preloaded = await preloadDbCache(pendingCacheScrips, days);
+
   const results = await mapLimit(fetches, CONCURRENCY, async (holding) => {
     const scrip = holding.scrip as string;
     const key = `${scrip}:${days}`;
@@ -542,7 +589,7 @@ export async function loadAnnouncements(
       return { holding, items: fromMemory, code: null as string | null };
     }
 
-    const fromDb = await readDbCache(scrip, days);
+    const fromDb = preloaded.get(scrip);
     if (fromDb) {
       memorySet(key, fromDb);
       cached.push(holding.ticker);
@@ -556,7 +603,7 @@ export async function loadAnnouncements(
         .filter((item): item is PortfolioAnnouncement => Boolean(item));
       const enriched = await enrichMaterial(items);
       memorySet(key, enriched);
-      void writeDbCache(scrip, days, enriched);
+      runAfterResponse(() => writeDbCache(scrip, days, enriched));
       live.push(holding.ticker);
       return { holding, items: enriched, code: null as string | null };
     } catch (err) {

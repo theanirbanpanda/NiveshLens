@@ -189,9 +189,14 @@ create table if not exists indexed_stocks (
   fundamentals      jsonb,
   filings           jsonb,
   status            text not null default 'indexed',
+  last_error        text,
+  retry_after       timestamptz,
   last_accessed_at  timestamptz not null default now(),
   updated_at        timestamptz not null default now()
 );
+
+alter table indexed_stocks add column if not exists last_error text;
+alter table indexed_stocks add column if not exists retry_after timestamptz;
 
 create index if not exists indexed_stocks_lru_idx
   on indexed_stocks (last_accessed_at desc);

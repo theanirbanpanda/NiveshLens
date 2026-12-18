@@ -3,6 +3,7 @@ import { z } from "zod";
 import { answerPortfolioQuestion } from "@/lib/portfolioAnswer";
 import { AllProvidersFailed } from "@/lib/llm";
 import { isDatabaseUnavailable } from "@/lib/db";
+import { readJsonBody, isBodyTooLarge } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,8 +27,11 @@ const BodySchema = z.object({
 export async function POST(request: Request) {
   let json: unknown;
   try {
-    json = await request.json();
-  } catch {
+    json = await readJsonBody(request);
+  } catch (err) {
+    if (isBodyTooLarge(err)) {
+      return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
+    }
     return NextResponse.json({ error: "Send JSON: {\"question\":\"...\",\"holdings\":[...]}" }, { status: 400 });
   }
   const parsed = BodySchema.safeParse(json);

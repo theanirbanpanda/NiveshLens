@@ -6,6 +6,7 @@ import { loadPromiseLedger } from "@/lib/promiseLedgerStore";
 import { loadIpoAccountability } from "@/lib/ipoAccountability";
 import { buildPortfolioHealth, type HealthSurveillanceRow } from "@/lib/portfolioHealth";
 import type { Category } from "@/lib/categories";
+import { readJsonBody, isBodyTooLarge } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -68,8 +69,11 @@ interface Theme {
 export async function POST(request: Request) {
   let json: unknown;
   try {
-    json = await request.json();
-  } catch {
+    json = await readJsonBody(request);
+  } catch (err) {
+    if (isBodyTooLarge(err)) {
+      return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
+    }
     return NextResponse.json({ error: "Send JSON: {\"holdings\":[...]}" }, { status: 400 });
   }
   const parsed = BodySchema.safeParse(json);
@@ -85,6 +89,23 @@ export async function POST(request: Request) {
   const equityValue = holdings.reduce((s, h) => s + h.currentValue, 0);
   const weightOf = (h: { currentValue: number; weightPct?: number }) =>
     totalValue > 0 ? (h.currentValue / totalValue) * 100 : (h.weightPct ?? 0);
+
+  // Promise audit, Reg-32 proceeds and the brief cache are independent reads.
+  // Start all three together so the route pays one round-trip, not three.
+  const ledgerHoldings = holdings
+    .filter((h) => h.isin)
+    .map((h) => ({ symbol: h.symbol.toUpperCase(), isin: (h.isin as string).toUpperCase() }));
+  const ipoHoldings = parsed.data.holdings
+    .filter((h) => h.isin)
+    .map((h) => ({
+      symbol: h.symbol.toUpperCase(),
+      isin: (h.isin as string).toUpperCase(),
+      currentValue: h.currentValue,
+    }));
+  const secondary = Promise.allSettled([
+    ledgerHoldings.length > 0 ? loadPromiseLedger(ledgerHoldings) : Promise.resolve(null),
+    ipoHoldings.length > 0 ? loadIpoAccountability(ipoHoldings) : Promise.resolve(null),
+  ]);
 
   let intel: Awaited<ReturnType<typeof readIntelSummaries>>;
   try {
@@ -199,24 +220,9 @@ export async function POST(request: Request) {
   const weightedPe =
     peWeight > 0 ? Math.round((peWeightedSum / peWeight) * 10) / 10 : null;
 
-  // Promise audit, Reg-32 proceeds and the three-bucket health classifier are
-  // read-only Postgres work. A missing table degrades one section, never the
-  // whole response, and never produces a placeholder number.
-  const ledgerHoldings = holdings
-    .filter((h) => h.isin)
-    .map((h) => ({ symbol: h.symbol.toUpperCase(), isin: (h.isin as string).toUpperCase() }));
-  const ipoHoldings = parsed.data.holdings
-    .filter((h) => h.isin)
-    .map((h) => ({
-      symbol: h.symbol.toUpperCase(),
-      isin: (h.isin as string).toUpperCase(),
-      currentValue: h.currentValue,
-    }));
-
-  const [ledgerResult, ipoResult] = await Promise.allSettled([
-    ledgerHoldings.length > 0 ? loadPromiseLedger(ledgerHoldings) : Promise.resolve(null),
-    ipoHoldings.length > 0 ? loadIpoAccountability(ipoHoldings) : Promise.resolve(null),
-  ]);
+  // A missing table degrades one section, never the whole response, and never
+  // produces a placeholder number.
+  const [ledgerResult, ipoResult] = await secondary;
   const ledger = ledgerResult.status === "fulfilled" ? ledgerResult.value : null;
   const ipo = ipoResult.status === "fulfilled" ? ipoResult.value : null;
 

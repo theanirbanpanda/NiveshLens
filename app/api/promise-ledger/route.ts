@@ -1,13 +1,20 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { isDatabaseUnavailable } from "@/lib/db";
 import { loadPromiseLedger } from "@/lib/promiseLedgerStore";
+import { readJsonBody, isBodyTooLarge } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-interface Body {
-  holdings?: Array<{ symbol?: string; isin?: string }>;
-}
+const HoldingSchema = z.object({
+  symbol: z.string().max(40).nullish(),
+  isin: z.string().max(24).nullish(),
+});
+
+const BodySchema = z.object({
+  holdings: z.array(HoldingSchema).max(500).default([]),
+});
 
 /**
  * POST /api/promise-ledger — verbatim management commitments and their audit
@@ -15,14 +22,28 @@ interface Body {
  * never as delivered or missed.
  */
 export async function POST(request: Request) {
-  let body: Body;
+  let json: unknown;
   try {
-    body = (await request.json()) as Body;
-  } catch {
+    json = await readJsonBody(request);
+  } catch (err) {
+    if (isBodyTooLarge(err)) {
+      return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
+    }
     return NextResponse.json({ error: "Send JSON with a holdings array." }, { status: 400 });
   }
-  const holdings = (Array.isArray(body.holdings) ? body.holdings : [])
-    .map((h) => ({ symbol: String(h.symbol ?? "").toUpperCase(), isin: String(h.isin ?? "").toUpperCase() }))
+  const parsed = BodySchema.safeParse(json);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid holdings payload.", detail: parsed.error.issues[0]?.message },
+      { status: 400 },
+    );
+  }
+
+  const holdings = parsed.data.holdings
+    .map((h) => ({
+      symbol: String(h.symbol ?? "").toUpperCase(),
+      isin: String(h.isin ?? "").toUpperCase(),
+    }))
     .filter((h) => h.isin);
   if (holdings.length === 0) {
     return NextResponse.json({ error: "No holdings with an ISIN were sent." }, { status: 400 });

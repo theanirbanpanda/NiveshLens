@@ -2,18 +2,23 @@ import { NextResponse } from "next/server";
 import { askPortfolioQuestion } from "@/lib/agents";
 import { AllProvidersFailed } from "@/lib/llm";
 import { isDatabaseUnavailable } from "@/lib/db";
+import { readJsonBody, isBodyTooLarge } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 export async function POST(request: Request) {
-  let body: { ticker?: unknown; question?: unknown };
+  let json: unknown;
   try {
-    body = (await request.json()) as { ticker?: unknown; question?: unknown };
-  } catch {
+    json = await readJsonBody(request);
+  } catch (err) {
+    if (isBodyTooLarge(err)) {
+      return NextResponse.json({ error: "Request body is too large." }, { status: 413 });
+    }
     return NextResponse.json({ error: "Send JSON: {\"ticker\":\"...\",\"question\":\"...\"}" }, { status: 400 });
   }
+  const body = (json && typeof json === "object" ? json : {}) as { ticker?: unknown; question?: unknown };
 
   const ticker = typeof body.ticker === "string" ? body.ticker.trim().toUpperCase() : "";
   const question = typeof body.question === "string" ? body.question.trim() : "";

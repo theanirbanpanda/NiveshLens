@@ -400,7 +400,15 @@ async function main() {
   const total = ok.reduce((s, r) => s + r.verified, 0);
   console.log(`\n${ok.length}/${results.length} tickers written · ${total} verbatim-locked promises`);
   await pool().end();
-  if (results.some((r) => r.error)) process.exitCode = 1;
+  const failed = results.filter((r) => r.error).length;
+  if (results.length > 0 && ok.length === 0) {
+    console.error(`All ${results.length} promise extraction(s) failed; failing the step.`);
+    process.exitCode = 1;
+  } else if (failed > 0) {
+    console.warn(
+      `${failed}/${results.length} promise extraction(s) failed transiently; continuing with the rest.`,
+    );
+  }
 }
 
 main().catch(async (err) => {

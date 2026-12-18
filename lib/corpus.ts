@@ -122,8 +122,65 @@ export async function listDocuments(): Promise<DocumentMeta[]> {
 
 export async function getDocument(ticker: string): Promise<DocumentMeta | null> {
   const upper = ticker.toUpperCase();
-  const docs = await listDocuments();
-  return docs.find((d) => d.ticker.toUpperCase() === upper) ?? null;
+  const entry = MANIFEST.find((m) => m.ticker.toUpperCase() === upper) ?? null;
+
+  const [countRows, indexedRows] = await Promise.all([
+    query<CountRow>(
+      `select ticker, quarter, max(page_number)::int as pages, count(*)::int as chunks
+         from filing_chunks
+        where ticker = $1
+        group by ticker, quarter`,
+      [upper],
+    ),
+    query<IndexedRow>(
+      `select ticker, company, quarter, title, source_url, source_kind, pages, chunk_count,
+              fundamentals, filings, status
+         from indexed_stocks
+        where ticker = $1`,
+      [upper],
+    ),
+  ]);
+
+  const byKey = new Map<string, { pages: number; chunks: number }>();
+  for (const r of countRows) {
+    byKey.set(key(r.ticker, r.quarter), { pages: Number(r.pages), chunks: Number(r.chunks) });
+  }
+  const live = indexedRows[0];
+
+  if (entry) {
+    const c = byKey.get(key(entry.ticker, entry.quarter));
+    if (c && c.chunks > 0) {
+      return {
+        ...entry,
+        pages: c.pages,
+        chunkCount: c.chunks,
+        sourceKind: live?.source_kind ?? "transcript",
+        fundamentals: live?.fundamentals ?? null,
+        filings: live?.filings ?? null,
+      };
+    }
+  }
+
+  if (live && live.quarter && live.status === "indexed") {
+    const c = byKey.get(key(live.ticker, live.quarter));
+    if (c && c.chunks > 0) {
+      return {
+        ticker: live.ticker,
+        company: live.company ?? live.ticker,
+        quarter: live.quarter,
+        title: live.title ?? `${live.ticker} earnings call`,
+        sourceUrl: live.source_url ?? "",
+        file: "",
+        pages: c.pages || Number(live.pages ?? 0),
+        chunkCount: c.chunks,
+        sourceKind: live.source_kind ?? "transcript",
+        fundamentals: live.fundamentals ?? null,
+        filings: live.filings ?? null,
+      };
+    }
+  }
+
+  return null;
 }
 
 export async function indexedTickers(): Promise<Set<string>> {
@@ -155,6 +212,8 @@ export interface IndexedStockSource {
   fundamentals: unknown;
   filings: unknown;
   status: string;
+  last_error?: string | null;
+  retry_after?: string | null;
   last_accessed_at: string;
   updated_at: string;
 }
@@ -163,7 +222,7 @@ export interface IndexedStockSource {
 export async function indexedStock(ticker: string): Promise<IndexedStockSource | null> {
   const rows = await query<IndexedStockSource>(
     `select ticker, company, quarter, title, source_url, source_kind, pages, chunk_count,
-            fundamentals, filings, status,
+            fundamentals, filings, status, last_error, retry_after::text as retry_after,
             last_accessed_at::text as last_accessed_at, updated_at::text as updated_at
        from indexed_stocks where ticker = $1`,
     [ticker.toUpperCase()],

@@ -607,9 +607,9 @@ export async function askPortfolioQuestion(
       };
     }
 
-    // Per-ISIN semantic cache is checked before any LLM call.
-    const isin = await resolveIsin(ticker);
-    const vector = await embedQuery(question);
+    // Per-ISIN semantic cache is checked before any LLM call. Resolving the
+    // ISIN and embedding the question are independent network/DB calls.
+    const [isin, vector] = await Promise.all([resolveIsin(ticker), embedQuery(question)]);
     cacheIsin = isin;
     queryVector = vector;
     if (isin && !opts.bypassCache) {

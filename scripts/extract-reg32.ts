@@ -180,80 +180,90 @@ async function main() {
   }
 
   let written = 0;
+  let attempted = 0;
+  let failed = 0;
   for (const rel of files) {
-    const file = path.isAbsolute(rel) ? rel : path.join(process.cwd(), rel);
-    const buffer = fs.readFileSync(file);
-    const pdf = await getDocumentProxy(new Uint8Array(buffer));
-    const { text } = await extractText(pdf, { mergePages: false });
-    const pages = (text as string[]).map((t) => String(t ?? ""));
+    const label = path.basename(rel);
+    attempted += 1;
+    try {
+      const file = path.isAbsolute(rel) ? rel : path.join(process.cwd(), rel);
+      const buffer = fs.readFileSync(file);
+      const pdf = await getDocumentProxy(new Uint8Array(buffer));
+      const { text } = await extractText(pdf, { mergePages: false });
+      const pages = (text as string[]).map((t) => String(t ?? ""));
 
-    const ticker = (arg("ticker") ?? path.basename(file).split(/[_-]/)[0]).toUpperCase();
-    const isin = await resolveIsin(ticker);
-    if (!isin) {
-      console.log(`${ticker}: no ISIN in instruments/filings; refused (cannot attach a report to an unknown company).`);
-      continue;
-    }
-    const fiscalPeriod = derivePeriod(pages);
-    const sourceDocId = `REG32:${ticker}:${fiscalPeriod.replace(/\s+/g, "")}:${path.basename(file)}`;
-    const rows = parseProgressRows(pages);
-    if (rows.length === 0) {
-      console.log(`${ticker}: progress table not found; nothing written.`);
-      continue;
-    }
+      const ticker = (arg("ticker") ?? path.basename(file).split(/[_-]/)[0]).toUpperCase();
+      const isin = await resolveIsin(ticker);
+      if (!isin) {
+        console.log(`${ticker}: no ISIN in instruments/filings; refused (cannot attach a report to an unknown company).`);
+        continue;
+      }
+      const fiscalPeriod = derivePeriod(pages);
+      const sourceDocId = `REG32:${ticker}:${fiscalPeriod.replace(/\s+/g, "")}:${path.basename(file)}`;
+      const rows = parseProgressRows(pages);
+      if (rows.length === 0) {
+        console.log(`${ticker}: progress table not found; nothing written.`);
+        continue;
+      }
 
-    const check = reconcileUtilization(rows);
-    console.log(`\n${ticker} · ${fiscalPeriod} · ${path.basename(file)}`);
-    console.log(`  rows parsed: ${rows.length} · reconciled ${check.reconciledRows}/${check.checkedRows} (±${check.tolerancePct}%)`);
-    console.log(
-      `  original ₹${check.totals.originalCr.toFixed(2)} Cr · utilised ₹${check.totals.utilizedCr.toFixed(2)} Cr · unutilised ₹${check.totals.unutilizedCr.toFixed(2)} Cr (${check.totals.unutilizedPct?.toFixed(2) ?? "—"}%)`,
-    );
-    const pageByName = new Map(rows.map((r) => [r.objectName, r.pageNumber]));
-    for (const row of check.rows) {
+      const check = reconcileUtilization(rows);
+      console.log(`\n${ticker} · ${fiscalPeriod} · ${path.basename(file)}`);
+      console.log(`  rows parsed: ${rows.length} · reconciled ${check.reconciledRows}/${check.checkedRows} (±${check.tolerancePct}%)`);
       console.log(
-        `  ${row.reconciles === false ? "FAIL" : "ok  "} ${row.objectName.slice(0, 62).padEnd(62)} p${pageByName.get(row.objectName) ?? "?"} · ₹${row.originalAllocationCr ?? "—"} Cr → used ₹${row.utilizedCumulativeCr ?? "—"} Cr · idle ₹${row.unutilizedCr ?? "—"} Cr`,
+        `  original ₹${check.totals.originalCr.toFixed(2)} Cr · utilised ₹${check.totals.utilizedCr.toFixed(2)} Cr · unutilised ₹${check.totals.unutilizedCr.toFixed(2)} Cr (${check.totals.unutilizedPct?.toFixed(2) ?? "—"}%)`,
       );
-    }
-    if (!check.allReconciled) {
-      console.log("  refused: at least one row does not reconcile; no data written.");
-      continue;
-    }
-    if (flag("dry-run")) {
-      console.log("  dry run: not written");
-      continue;
-    }
+      const pageByName = new Map(rows.map((r) => [r.objectName, r.pageNumber]));
+      for (const row of check.rows) {
+        console.log(
+          `  ${row.reconciles === false ? "FAIL" : "ok  "} ${row.objectName.slice(0, 62).padEnd(62)} p${pageByName.get(row.objectName) ?? "?"} · ₹${row.originalAllocationCr ?? "—"} Cr → used ₹${row.utilizedCumulativeCr ?? "—"} Cr · idle ₹${row.unutilizedCr ?? "—"} Cr`,
+        );
+      }
+      if (!check.allReconciled) {
+        console.log("  refused: at least one row does not reconcile; no data written.");
+        continue;
+      }
+      if (flag("dry-run")) {
+        console.log("  dry run: not written");
+        continue;
+      }
 
-    await query(`delete from ipo_proceeds_utilization where isin = $1 and fiscal_period = $2 and source_doc_id = $3`, [
-      isin,
-      fiscalPeriod,
-      sourceDocId,
-    ]);
-    for (const row of check.rows) {
-      await query(
-        `insert into ipo_proceeds_utilization
-           (isin, fiscal_period, source_doc_id, object_name,
-            original_allocation_cr, revised_allocation_cr, utilized_cumulative_cr,
-            unutilized_cr, deviation_flag, monitoring_agency_remarks, updated_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
-        [
-          isin,
-          fiscalPeriod,
-          sourceDocId,
-          row.objectName,
-          row.originalAllocationCr,
-          row.revisedAllocationCr,
-          row.utilizedCumulativeCr,
-          row.unutilizedCr,
-          row.deviationFlag,
-          row.monitoringAgencyRemarks,
-        ],
-      );
-      written += 1;
+      await query(`delete from ipo_proceeds_utilization where isin = $1 and fiscal_period = $2 and source_doc_id = $3`, [
+        isin,
+        fiscalPeriod,
+        sourceDocId,
+      ]);
+      for (const row of check.rows) {
+        await query(
+          `insert into ipo_proceeds_utilization
+             (isin, fiscal_period, source_doc_id, object_name,
+              original_allocation_cr, revised_allocation_cr, utilized_cumulative_cr,
+              unutilized_cr, deviation_flag, monitoring_agency_remarks, updated_at)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
+          [
+            isin,
+            fiscalPeriod,
+            sourceDocId,
+            row.objectName,
+            row.originalAllocationCr,
+            row.revisedAllocationCr,
+            row.utilizedCumulativeCr,
+            row.unutilizedCr,
+            row.deviationFlag,
+            row.monitoringAgencyRemarks,
+          ],
+        );
+        written += 1;
+      }
+      console.log(`  written ${check.rows.length} rows to ipo_proceeds_utilization`);
+    } catch (err) {
+      failed += 1;
+      console.error(`${label}: FAILED · ${err instanceof Error ? err.message : String(err)}`);
     }
-    console.log(`  written ${check.rows.length} rows to ipo_proceeds_utilization`);
   }
 
   console.log(`\n${written} utilisation rows persisted.`);
   await pool().end();
+  if (attempted > 0 && failed === attempted) process.exitCode = 1;
 }
 
 main().catch(async (err) => {

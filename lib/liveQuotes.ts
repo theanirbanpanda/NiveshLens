@@ -12,8 +12,10 @@ import { z } from "zod";
  * It is an undocumented endpoint, so nothing downstream depends on it staying
  * up: every caller treats a missing quote as "no live price" and falls back to
  * the last stored close (`lib/marketReprice.ts`) and then to the file itself.
- * Quotes are cached for 2 min so reloads and uploads stay instant while still
- * refreshing intraday prices.
+ * Quotes are cached for 2 min in process, and each fetch also opts into Next's
+ * shared Data Cache (60 s revalidate) so a cold serverless instance does not
+ * re-fetch the whole portfolio. The request path waits at most 900 ms before
+ * falling back to stored closes.
  */
 
 const ENDPOINT =
@@ -24,6 +26,8 @@ const USER_AGENT =
 
 const TIMEOUT_MS = 1_500;
 const CACHE_TTL_MS = 120_000;
+const DATA_CACHE_SECONDS = 60;
+const QUOTE_BUDGET_MS = 900;
 const CONCURRENCY = 16;
 
 const numeric = z.union([z.number(), z.string()]);
@@ -48,12 +52,12 @@ function toNumber(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-async function fetchOne(symbol: string): Promise<LiveQuote | null> {
+async function fetchOne(symbol: string, timeoutMs: number): Promise<LiveQuote | null> {
   const url = `${ENDPOINT}/${encodeURIComponent(symbol)}/latest`;
   const res = await fetch(url, {
     headers: { "user-agent": USER_AGENT, accept: "application/json" },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-    cache: "no-store",
+    signal: AbortSignal.timeout(Math.max(100, Math.floor(timeoutMs))),
+    next: { revalidate: DATA_CACHE_SECONDS },
   });
   if (!res.ok) return null;
 
@@ -74,15 +78,24 @@ async function fetchOne(symbol: string): Promise<LiveQuote | null> {
   return { ltp: price, quotedAt };
 }
 
-async function quoteFor(symbol: string): Promise<LiveQuote | null> {
+function freshFromMemory(key: string, now: number): LiveQuote | null {
+  const hit = cache.get(key);
+  if (hit && now - hit.at < CACHE_TTL_MS) return hit.quote;
+  return null;
+}
+
+async function quoteFor(symbol: string, deadline: number): Promise<LiveQuote | null> {
   const key = symbol.trim().toUpperCase();
   if (!key) return null;
 
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.quote;
+  const hit = freshFromMemory(key, Date.now());
+  if (hit) return hit;
+
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return null;
 
   try {
-    const quote = await fetchOne(key);
+    const quote = await fetchOne(key, Math.min(TIMEOUT_MS, remaining));
     if (quote) cache.set(key, { quote, at: Date.now() });
     return quote;
   } catch {
@@ -91,30 +104,47 @@ async function quoteFor(symbol: string): Promise<LiveQuote | null> {
   }
 }
 
+function pruneMemoryCache(): void {
+  if (cache.size <= 2_000) return;
+  const cutoff = Date.now() - CACHE_TTL_MS;
+  for (const [key, entry] of cache) if (entry.at < cutoff) cache.delete(key);
+  if (cache.size <= 2_000) return;
+  for (const key of cache.keys()) {
+    if (cache.size <= 2_000) break;
+    cache.delete(key);
+  }
+}
+
 /**
- * Resolves as many live quotes as the provider gives us. Never throws: a symbol
- * with no quote is simply absent from the map.
+ * Resolves as many live quotes as the provider gives us inside a short request
+ * budget. Never throws: a symbol with no quote is simply absent from the map.
  */
 export async function fetchLiveQuotes(symbols: string[]): Promise<Map<string, LiveQuote>> {
   const unique = [...new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))];
   const out = new Map<string, LiveQuote>();
+  const now = Date.now();
 
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(CONCURRENCY, unique.length) }, async () => {
-    while (cursor < unique.length) {
-      const symbol = unique[cursor++];
-      const quote = await quoteFor(symbol);
-      if (quote) out.set(symbol, quote);
-    }
-  });
-  await Promise.all(workers);
-
-  // Keep the cache bounded on a long-lived lambda.
-  if (cache.size > 2_000) {
-    const cutoff = Date.now() - CACHE_TTL_MS;
-    for (const [key, entry] of cache) if (entry.at < cutoff) cache.delete(key);
+  const toFetch: string[] = [];
+  for (const symbol of unique) {
+    const hit = freshFromMemory(symbol, now);
+    if (hit) out.set(symbol, hit);
+    else toFetch.push(symbol);
   }
 
+  if (toFetch.length > 0) {
+    const deadline = Date.now() + QUOTE_BUDGET_MS;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(CONCURRENCY, toFetch.length) }, async () => {
+      while (cursor < toFetch.length) {
+        const symbol = toFetch[cursor++];
+        const quote = await quoteFor(symbol, deadline);
+        if (quote) out.set(symbol, quote);
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  pruneMemoryCache();
   return out;
 }
 
