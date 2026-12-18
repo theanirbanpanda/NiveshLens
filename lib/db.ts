@@ -19,6 +19,18 @@ function databaseUrl(): string {
     const url = new URL(raw);
     url.searchParams.delete("sslmode");
     url.searchParams.delete("uselibpqcompat");
+    // Supabase's session-mode pooler caps every serverless client at 15
+    // connections. Parallel reads across warm Vercel instances exhaust that
+    // budget and every query starts returning database_unavailable. Transaction
+    // mode (port 6543) multiplexes queries over the same pool; override with
+    // DB_POOLER_PORT if a deployment needs a different port.
+    const override = process.env.DB_POOLER_PORT;
+    const isSupabasePooler = /\.pooler\.supabase\.com$/i.test(url.hostname);
+    if (override) {
+      url.port = override;
+    } else if (isSupabasePooler && (!url.port || url.port === "5432")) {
+      url.port = "6543";
+    }
     return url.toString();
   } catch {
     return raw;
