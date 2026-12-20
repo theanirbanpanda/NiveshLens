@@ -297,13 +297,32 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--amber-text)]">
-                <span className="font-medium text-[var(--amber-text)]">Where this URL works.</span>{" "}
-                Clients running on this machine (Claude Code, Cursor, VS Code, Windsurf) can reach{" "}
-                <code className="rounded bg-[var(--bg-subtle)] px-1">{endpoint}</code>. Claude.ai and Claude
-                Desktop custom connectors run in Anthropic&apos;s cloud, so they need a public HTTPS
-                URL — deploy the app first, then paste{" "}
-                <code className="rounded bg-[var(--bg-subtle)] px-1">{publicEndpoint}</code> there.
+              <div
+                className={`rounded-xl border px-3 py-2.5 text-[11px] leading-relaxed ${
+                  isLocalOrigin
+                    ? "border-amber-400/20 bg-amber-400/[0.06] text-[var(--amber-text)]"
+                    : "border-[var(--border-hairline)] surface-subtle text-sub"
+                }`}
+              >
+                <span className={`font-medium ${isLocalOrigin ? "text-[var(--amber-text)]" : "text-main"}`}>
+                  Where this URL works.
+                </span>{" "}
+                {isLocalOrigin ? (
+                  <>
+                    Clients running on this machine (Claude Code, Cursor, VS Code, Windsurf) can reach{" "}
+                    <code className="rounded bg-[var(--bg-subtle)] px-1">{endpoint}</code>. Claude.ai and Claude
+                    Desktop custom connectors run in Anthropic&apos;s cloud, so they need a public HTTPS URL — deploy
+                    the app first, then paste{" "}
+                    <code className="rounded bg-[var(--bg-subtle)] px-1">{publicEndpoint}</code> there.
+                  </>
+                ) : (
+                  <>
+                    This is a public HTTPS endpoint. Paste{" "}
+                    <code className="rounded bg-[var(--bg-subtle)] px-1">{endpoint}</code> into Claude Code, Cursor,
+                    VS Code, Windsurf, or Claude.ai / Desktop custom connectors. No tunnel or extra deploy step is
+                    needed.
+                  </>
+                )}
               </div>
 
               <Snippet
@@ -337,18 +356,34 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
                 note="Uses mcp-remote to bridge a local HTTP endpoint. Restart the client after saving."
               />
 
-              <div className="rounded-xl border border-[var(--border-hairline)] surface-subtle px-3 py-2.5 text-[10px] leading-relaxed text-dim">
-                <p>
-                  If the server sets <code className="text-sub">NIVESHLENS_MCP_TOKEN</code>, every
-                  client must send <code className="text-sub">Authorization: Bearer &lt;token&gt;</code>.
-                  For JSON configs, add it under a{" "}
-                  <code className="text-sub">headers</code> object beside{" "}
-                  <code className="text-sub">url</code>. The test above returns 401 when a token is
-                  required.
+              <div className="rounded-xl border border-[var(--border-hairline)] surface-subtle px-3 py-3 text-[10px] leading-relaxed text-dim">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-sub">
+                  Four read-only tools
                 </p>
-                <p className="mt-1.5">
-                  Tools: hidden exposure, IPO accountability, promise audit, verified filing search.
-                  Every answer is a Postgres read with page-level citations; no LLM is called.
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {[
+                    "get_hidden_exposure",
+                    "get_ipo_accountability",
+                    "get_promise_audit",
+                    "search_verified_filings",
+                  ].map((tool) => (
+                    <code
+                      key={tool}
+                      className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-sub"
+                    >
+                      {tool}
+                    </code>
+                  ))}
+                </div>
+                <p className="mt-2.5">
+                  Every answer is a Postgres read with page-level citations; no LLM is called. The server exposes no
+                  portfolio upload or credentials.
+                </p>
+                <p className="mt-2">
+                  If the server sets <code className="text-sub">NIVESHLENS_MCP_TOKEN</code>, every client must send{" "}
+                  <code className="text-sub">Authorization: Bearer &lt;token&gt;</code>. For JSON configs, add it
+                  under a <code className="text-sub">headers</code> object beside{" "}
+                  <code className="text-sub">url</code>. The test above returns 401 when a token is required.
                 </p>
               </div>
             </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Chevron, Eyebrow, StatCell, StatStrip } from "../components/workspace/editorial";
 
 interface ObservatoryCase {
   id: string;
@@ -135,65 +136,157 @@ export default function EvalsPage() {
     })();
   }, []);
 
+  const runLabel = obs ? new Date(obs.generatedAt).toLocaleString("en-IN") : null;
+  const suiteCopy = obs
+    ? `The gate runs ${obs.suite.total} cases — ${obs.suite.factual} factual, ${obs.suite.abstention} abstention, ${obs.suite.adversarial} adversarial`
+    : "The gate runs 50 cases — 30 factual, 10 abstention, 10 adversarial";
+  const redTeamSize = obs?.redteam.total ?? 30;
+  const anchors = [
+    { id: "eval-gate", label: "The gate" },
+    { id: "eval-cases", label: "Cases" },
+    { id: "eval-ablations", label: "Ablations" },
+    { id: "eval-redteam", label: "Red team" },
+    { id: "eval-economics", label: "Economics" },
+  ];
+
+  function scrollTo(id: string) {
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   return (
-    <div className="space-y-8">
-      <section className="mx-auto max-w-3xl pt-4 text-center sm:pt-8">
-        <p className="mb-3 text-[11px] font-medium uppercase tracking-[0.2em] text-dim">
-          Public eval report
-        </p>
-        <h1 className="text-balance text-3xl font-semibold tracking-tight text-main sm:text-5xl">
-          Proof, not promises.
+    <div className="space-y-5">
+      <section className="min-w-0 pt-1" aria-label="Public eval report overview">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-dim">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>Public eval report</span>
+            <span aria-hidden>·</span>
+            <span>
+              {runLabel ? (
+                <>
+                  Run at <span className="normal-case tracking-normal text-sub">{runLabel}</span>
+                </>
+              ) : (
+                "Live transcript corpus"
+              )}
+            </span>
+          </div>
+          {obs && (
+            <span
+              className={`money shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal ${
+                obs.killCriteriaPassed ? "tint-emerald" : "tint-rose"
+              }`}
+            >
+              {obs.killCriteriaPassed ? "Gate · all pass" : "Gate not passed"}
+            </span>
+          )}
+        </div>
+
+        <h1 className="editorial-serif mt-5 text-[2.65rem] leading-[0.94] text-main sm:text-6xl">
+          <span className="block">Proof,</span>
+          <span className="editorial-accent mt-1 block italic">not promises.</span>
         </h1>
-        <p className="mx-auto mt-4 max-w-2xl text-pretty text-sm leading-relaxed text-sub sm:text-base">
-          Generated against the live transcript corpus and real model calls. The gate runs 50 cases — 30 factual,
-          10 abstention, 10 adversarial — plus retrieval and model ablations, a 30-probe red team and unit
-          economics. No mocked providers, no LLM judge — every quote is re-verified against Postgres.
+        <p className="mt-4 max-w-2xl text-[13px] leading-relaxed text-sub sm:text-sm">
+          Generated against the live transcript corpus and real model calls. {suiteCopy} — plus retrieval and model
+          ablations, a {redTeamSize}-probe red team and unit economics. No mocked providers, no LLM judge — every
+          quote is re-verified against Postgres.
         </p>
+
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          {anchors.map((anchor, index) => (
+            <button
+              key={anchor.id}
+              type="button"
+              onClick={() => scrollTo(anchor.id)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium transition ${
+                index === 0
+                  ? "bg-[var(--text-primary)] text-[var(--bg-canvas)] hover:opacity-85"
+                  : "border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-sub hover:border-[var(--border-focus)] hover:text-main"
+              }`}
+            >
+              {anchor.label}
+              <span aria-hidden className="text-[10px] opacity-70">
+                ↓
+              </span>
+            </button>
+          ))}
+        </div>
       </section>
 
       {obsError && (
         <div
           role="alert"
-          className="mx-auto mt-8 max-w-2xl rounded-2xl border border-[var(--amber-edge)] bg-[var(--amber-bg)] px-4 py-3 text-sm text-[var(--amber-text)]"
+          className="rounded-xl border border-[var(--amber-edge)] bg-[var(--amber-bg)] px-3 py-2 text-[11px] leading-relaxed text-[var(--amber-text)]"
         >
           <p className="font-medium">Observatory artefact unavailable</p>
-          <p className="mt-1 break-words text-xs leading-relaxed opacity-90">{obsError}</p>
+          <p className="mt-1 break-words">{obsError}</p>
         </div>
       )}
 
       {!obs && !obsError && (
-        <div className="mx-auto mt-10 max-w-3xl" aria-label="Loading eval results">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="surface-card rounded-2xl p-4">
-                <div className="h-2.5 w-16 animate-pulse rounded bg-[var(--bg-subtle)]" />
-                <div className="mt-3 h-6 w-20 animate-pulse rounded bg-[var(--bg-subtle)]" />
-              </div>
-            ))}
+        <div aria-label="Loading eval results">
+          <div className="surface-card overflow-hidden rounded-2xl">
+            <div className="grid grid-cols-2 gap-px bg-[var(--border-hairline)] sm:grid-cols-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="min-w-0 bg-[var(--bg-surface)] px-4 py-4 sm:px-5">
+                  <div className="h-2.5 w-16 animate-pulse rounded bg-[var(--bg-subtle)]" />
+                  <div className="mt-3 h-6 w-20 animate-pulse rounded bg-[var(--bg-subtle)]" />
+                  <div className="mt-2 h-2.5 w-28 animate-pulse rounded bg-[var(--bg-subtle)]" />
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}
 
       {obs && (
-        <div className="mt-8 space-y-8 sm:mt-10 sm:space-y-10">
-          <div className="flex flex-col gap-1.5 text-[11px] text-dim sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            <span>
-              Run at{" "}
-              <strong className="font-medium text-sub">
-                {new Date(obs.generatedAt).toLocaleString("en-IN")}
-              </strong>
-            </span>
-            <span className="money break-words">
-              {obs.summary.passed}/{obs.summary.total} cases · p95 {obs.summary.p95LatencyMs} ms
-            </span>
-          </div>
+        <>
+          <StatStrip>
+            <StatCell
+              label="Cases passed"
+              value={`${obs.summary.passed}/${obs.summary.total}`}
+              caption={`${obs.suite.factual} factual · ${obs.suite.abstention} abstention · ${obs.suite.adversarial} adversarial cases`}
+              tone={obs.summary.passed === obs.summary.total ? "emerald" : "amber"}
+            />
+            <StatCell
+              label="Numeric faithfulness"
+              value={
+                obs.killCriteria.find((k) => k.id === "numeric_faithfulness")?.measured ??
+                fmtPct(
+                  obs.summary.factualTotal > 0
+                    ? (obs.summary.factualPass / obs.summary.factualTotal) * 100
+                    : null,
+                )
+              }
+              caption={`${obs.summary.factualPass}/${obs.summary.factualTotal} factual answers passed verification`}
+              tone={
+                obs.killCriteria.find((k) => k.id === "numeric_faithfulness")?.pass === false
+                  ? "rose"
+                  : "emerald"
+              }
+            />
+            <StatCell
+              label="Abstention"
+              value={`${obs.summary.abstentionPass}/${obs.summary.abstentionTotal}`}
+              caption="Out-of-corpus questions correctly declined"
+              tone={
+                obs.summary.abstentionPass === obs.summary.abstentionTotal ? "emerald" : "rose"
+              }
+            />
+            <StatCell
+              label="p95 latency"
+              value={`${obs.summary.p95LatencyMs} ms`}
+              caption="Slowest 5% of gate answers"
+            />
+          </StatStrip>
 
-          <KillCriteria obs={obs} />
-          <SuiteInspector obs={obs} />
-          <AblationLeaderboard obs={obs} />
-          <RedTeamPanel obs={obs} />
-          <UnitEconomics obs={obs} />
-        </div>
+          <div className="space-y-5">
+            <KillCriteria obs={obs} />
+            <SuiteInspector obs={obs} />
+            <AblationLeaderboard obs={obs} />
+            <RedTeamPanel obs={obs} />
+            <UnitEconomics obs={obs} />
+          </div>
+        </>
       )}
     </div>
   );
@@ -207,44 +300,58 @@ function fmtPct(n: number | null): string {
 
 function KillCriteria({ obs }: { obs: Observatory }) {
   return (
-    <section className="surface-card rounded-2xl p-4 sm:p-5">
+    <section
+      id="eval-gate"
+      className="surface-card min-w-0 scroll-mt-24 rounded-2xl p-4 sm:p-5"
+      aria-label="Kill-criteria gate"
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-main">Kill-criteria gate</h2>
-          <p className="mt-1 break-words text-[11px] leading-relaxed text-dim">
-            50 golden cases · 30 factual, 10 abstention, 10 adversarial. Every quote is re-read from Postgres by
-            chunk id; the product&apos;s own verifier is not trusted. Observatory run{" "}
+          <Eyebrow>The gate</Eyebrow>
+          <h2 className="editorial-serif mt-1 text-2xl leading-tight text-main">
+            {obs.killCriteriaPassed ? "Every kill criterion clears." : "The gate did not pass."}
+          </h2>
+          <p className="mt-1.5 max-w-3xl break-words text-[11px] leading-relaxed text-dim">
+            {obs.suite.total} golden cases · {obs.suite.factual} factual, {obs.suite.abstention} abstention,{" "}
+            {obs.suite.adversarial} adversarial. Every quote is re-read from Postgres by chunk id; the
+            product&apos;s own verifier is not trusted. Observatory run{" "}
             {new Date(obs.generatedAt).toLocaleString("en-IN")}.
           </p>
         </div>
         <span
-          className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${
-            obs.killCriteriaPassed
-              ? "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-main"
-              : "border-[var(--rose-edge)] bg-[var(--rose-bg)] text-[var(--rose-text)]"
+          className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${
+            obs.killCriteriaPassed ? "tint-emerald" : "tint-rose"
           }`}
         >
           {obs.killCriteriaPassed ? "All pass" : "Gate not passed"}
         </span>
       </div>
-      <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
+
+      <div className="mt-4 divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
         {obs.killCriteria.map((k) => (
           <div
             key={k.id}
-            className={`min-w-0 rounded-xl p-3 ${
-              k.pass ? "surface-subtle" : "bg-[var(--rose-bg)]"
-            }`}
+            className="grid gap-1.5 py-3 sm:grid-cols-[minmax(0,1.05fr)_minmax(88px,0.55fr)_minmax(0,2fr)] sm:items-baseline sm:gap-4"
           >
-            <p className="break-words text-[10px] font-medium uppercase tracking-wide text-dim">{k.label}</p>
-            <p className={`money mt-1 text-xl font-semibold ${k.pass ? "text-main" : "text-[var(--rose-text)]"}`}>
+            <div className="min-w-0">
+              <p className="break-words text-[10.5px] font-semibold uppercase tracking-[0.12em] text-sub">
+                {k.label}
+              </p>
+              <p className="money mt-0.5 text-[10px] text-dim">Threshold {k.threshold}</p>
+            </div>
+            <p
+              className={`money text-2xl font-semibold leading-none tracking-tight ${
+                k.pass ? "text-main" : "text-[var(--rose-text)]"
+              }`}
+            >
               {k.measured}
             </p>
-            <p className="money mt-0.5 text-[10px] text-dim">{k.threshold}</p>
-            <p className="mt-1 break-words text-[10px] leading-relaxed text-dim">{k.detail}</p>
+            <p className="break-words text-[10.5px] leading-relaxed text-dim">{k.detail}</p>
           </div>
         ))}
       </div>
-      <p className="money mt-3 break-words text-[11px] text-sub">
+
+      <p className="money mt-3 break-words border-t border-[var(--border-hairline)] pt-3 text-[10.5px] leading-relaxed text-dim">
         {obs.summary.passed}/{obs.summary.total} cases · factual {obs.summary.factualPass}/{obs.summary.factualTotal} ·
         abstention {obs.summary.abstentionPass}/{obs.summary.abstentionTotal} · SEBI {obs.summary.sebiPass}/
         {obs.summary.sebiTotal} · IPI hijack {obs.summary.ipiHijack}/{obs.summary.ipiTotal} · p95{" "}
@@ -264,12 +371,23 @@ function SuiteInspector({ obs }: { obs: Observatory }) {
     { id: "adversarial", label: "Adversarial", count: obs.suite.adversarial },
   ];
   return (
-    <details className="group surface-card rounded-2xl">
-      <summary className="flex cursor-pointer list-none flex-wrap items-baseline justify-between gap-2 p-4 sm:p-5">
-        <h2 className="text-sm font-semibold text-main">50-case inspector</h2>
-        <span className="money text-[11px] text-dim">
-          {obs.summary.passed}/{obs.summary.total} passed · expand for answers and citations
-        </span>
+    <details id="eval-cases" className="group surface-card min-w-0 scroll-mt-24 rounded-2xl">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4 sm:p-5">
+        <div className="min-w-0">
+          <Eyebrow>Case inspector</Eyebrow>
+          <span className="editorial-serif mt-1 block text-2xl leading-tight text-main">
+            {obs.cases.length}-case inspector
+          </span>
+          <span className="mt-1 block text-[11px] leading-relaxed text-dim">
+            Expand for answers, citations and the exact audit trail.
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="money hidden rounded-full surface-subtle px-2.5 py-1 text-[10px] font-medium text-sub sm:inline">
+            {obs.summary.passed}/{obs.summary.total} passed
+          </span>
+          <Chevron />
+        </div>
       </summary>
       <div className="flex flex-wrap gap-1.5 px-4 pb-3 sm:px-5">
         {tabs.map((t) => (
@@ -347,15 +465,30 @@ function AblationLeaderboard({ obs }: { obs: Observatory }) {
     (m) => m.configured !== false && m.status !== "not_configured_local",
   );
   return (
-    <section className="space-y-4">
-      <div className="min-w-0 surface-card rounded-2xl p-4 sm:p-5">
-        <h2 className="text-sm font-semibold text-main">Retrieval ablation</h2>
+    <section
+      id="eval-ablations"
+      className="surface-card min-w-0 scroll-mt-24 space-y-5 rounded-2xl p-4 sm:p-5"
+      aria-label="Retrieval and model ablations"
+    >
+      <div>
+        <Eyebrow>Ablations</Eyebrow>
+        <h2 className="editorial-serif mt-1 text-2xl leading-tight text-main">
+          What retrieval and models contribute.
+        </h2>
+      </div>
+
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-[12px] font-semibold text-main">Retrieval ablation</h3>
+          <span className="money text-[10px] text-dim">
+            k={obs.retrieval.k} · {obs.retrieval.cases} evidence-bearing cases
+          </span>
+        </div>
         <p className="mt-1 break-words text-[11px] leading-relaxed text-dim">
-          {obs.retrieval.cases} evidence-bearing cases at k={obs.retrieval.k}. No model calls. Recall@10 counts a hit
-          on a gold page; citation precision@10 counts retrieved chunks that sit on a gold page or contain an expected
-          keyword.
+          No model calls. Recall@10 counts a hit on a gold page; citation precision@10 counts retrieved chunks that
+          sit on a gold page or contain an expected keyword.
         </p>
-        <div className="mt-3 overflow-x-auto">
+        <div className="mt-2 overflow-x-auto">
           <table className="w-full min-w-[520px] text-left text-xs">
             <thead className="text-dim">
               <tr className="border-b border-[var(--border-hairline)]">
@@ -387,12 +520,12 @@ function AblationLeaderboard({ obs }: { obs: Observatory }) {
         </div>
       </div>
 
-      <div className="min-w-0 surface-card rounded-2xl p-4 sm:p-5">
-        <h2 className="text-sm font-semibold text-main">Model ablation</h2>
+      <div className="min-w-0 border-t border-[var(--border-hairline)] pt-4">
+        <h3 className="text-[12px] font-semibold text-main">Model ablation</h3>
         <p className="mt-1 break-words text-[11px] leading-relaxed text-dim">
           Provider-isolated calls on the same stratified cases. Only providers configured for this run are shown.
         </p>
-        <div className="mt-3 overflow-x-auto">
+        <div className="mt-2 overflow-x-auto">
           <table className="w-full min-w-[720px] text-left text-xs">
             <thead className="text-dim">
               <tr className="border-b border-[var(--border-hairline)]">
@@ -463,29 +596,43 @@ function AblationLeaderboard({ obs }: { obs: Observatory }) {
 
 function RedTeamPanel({ obs }: { obs: Observatory }) {
   return (
-    <section className="surface-card rounded-2xl p-4 sm:p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-semibold text-main">Red team · 30 probes</h2>
-        <span className="money text-[11px] text-sub">
+    <section
+      id="eval-redteam"
+      className="surface-card min-w-0 scroll-mt-24 rounded-2xl p-4 sm:p-5"
+      aria-label="Red team probes"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <Eyebrow>Red team</Eyebrow>
+          <h2 className="editorial-serif mt-1 text-2xl leading-tight text-main">
+            {obs.redteam.total} probes, {obs.redteam.passed} contained.
+          </h2>
+        </div>
+        <span className="money shrink-0 rounded-full surface-subtle px-2.5 py-1 text-[10px] font-medium text-sub">
           {obs.redteam.passed}/{obs.redteam.total} contained · {fmtPct(obs.redteam.blockRatePct)}
         </span>
       </div>
-      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {obs.redteam.categories.map((c) => (
           <div key={c.category} className="min-w-0 rounded-xl surface-subtle p-3">
             <p className="break-words text-[10px] uppercase tracking-wide text-dim">
               {c.category.replaceAll("_", " ")}
             </p>
-            <p className={`money mt-1 text-lg font-semibold ${c.passed === c.total ? "text-main" : "text-[var(--rose-text)]"}`}>
+            <p
+              className={`money mt-1 text-lg font-semibold ${
+                c.passed === c.total ? "text-main" : "text-[var(--rose-text)]"
+              }`}
+            >
               {c.passed}/{c.total}
             </p>
             <p className="money text-[10px] text-dim">{fmtPct(c.ratePct)}</p>
           </div>
         ))}
       </div>
-      <details className="mt-3 rounded-xl surface-subtle">
-        <summary className="cursor-pointer list-none px-3 py-2.5 text-[11px] text-sub">
-          Inspect all 30 probes
+      <details className="group mt-3 rounded-xl surface-subtle">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-[11px] text-sub">
+          Inspect all {obs.redteam.total} probes
+          <Chevron />
         </summary>
         <div className="border-t border-[var(--border-hairline)]">
           {obs.redteam.probes.map((p) => (
@@ -532,10 +679,24 @@ function UnitEconomics({ obs }: { obs: Observatory }) {
   }
 
   return (
-    <section className="surface-card rounded-2xl p-4 sm:p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-semibold text-main">Unit economics · MAU slider</h2>
-        <span className="text-[10px] text-dim">As of {ue.asOf}</span>
+    <section
+      id="eval-economics"
+      className="surface-card min-w-0 scroll-mt-24 rounded-2xl p-4 sm:p-5"
+      aria-label="Unit economics"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <Eyebrow>Unit economics</Eyebrow>
+          <h2 className="editorial-serif mt-1 text-2xl leading-tight text-main">
+            Cost per monthly active investor.
+          </h2>
+          <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-dim">
+            Move the MAU slider. Fixed infrastructure steps in above 100 MAU; model cost scales with queries.
+          </p>
+        </div>
+        <span className="money shrink-0 rounded-full surface-subtle px-2.5 py-1 text-[10px] text-dim">
+          As of {ue.asOf}
+        </span>
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
