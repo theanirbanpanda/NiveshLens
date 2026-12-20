@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import type { AnnouncementSentiment, PortfolioAnnouncement } from "@/lib/uiTypes";
 import type { AnnouncementsState } from "./useAnnouncements";
+import { Chevron, Eyebrow, countWord, pluralize } from "./editorial";
 
 const DOT: Record<AnnouncementSentiment, string> = {
   negative: "bg-[var(--rose-text)]",
@@ -60,10 +61,6 @@ function byMateriality(a: PortfolioAnnouncement, b: PortfolioAnnouncement): numb
   return new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
 }
 
-function askPrompt(item: PortfolioAnnouncement): string {
-  return `What does this BSE filing mean for ${item.company} (${item.ticker})? "${item.headline}". Summarise the factual disclosure and what it changes for the business.`;
-}
-
 function Megaphone() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-3.5 w-3.5 shrink-0" aria-hidden>
@@ -82,67 +79,90 @@ function SentimentDot({ sentiment }: { sentiment: AnnouncementSentiment }) {
       role="img"
       aria-label={`${SENTIMENT_LABEL[sentiment]} disclosure`}
       title={`${SENTIMENT_LABEL[sentiment]} disclosure`}
-      className={`mt-1 h-2 w-2 shrink-0 rounded-full ${DOT[sentiment]}`}
+      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${DOT[sentiment]}`}
     />
   );
 }
 
-function Card({ item, onAsk }: { item: PortfolioAnnouncement; onAsk: (item: PortfolioAnnouncement) => void }) {
+function FilingRow({
+  item,
+  onAsk,
+}: {
+  item: PortfolioAnnouncement;
+  onAsk: (item: PortfolioAnnouncement) => void;
+}) {
   return (
-    <article className="surface-card flex min-w-0 flex-col rounded-2xl p-4">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[10px] text-dim">
-          <Megaphone />
-          <span className="font-medium text-sub">{item.category}</span>
-          <span aria-hidden>·</span>
-          <time dateTime={item.publishedAt} title={absoluteTime(item.publishedAt)} className="whitespace-nowrap">
-            {relativeTime(item.publishedAt)}
-          </time>
-          <span className="rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider tint-neutral">
-            {item.ticker}
-          </span>
-        </div>
+    <details className="group min-w-0">
+      <summary className="flex cursor-pointer list-none items-start gap-3 py-3">
         <SentimentDot sentiment={item.sentiment} />
-      </div>
-
-      <h3 className="mt-2 break-words text-[13.5px] font-semibold leading-snug text-main">{item.headline}</h3>
-      <p className="mt-1 line-clamp-3 break-words text-[11.5px] leading-relaxed text-sub">{item.summary}</p>
-
-      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-3">
-        {item.pdfUrl ? (
-          <a
-            href={item.pdfUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="text-[10.5px] font-medium text-sub underline-offset-2 transition hover:text-main hover:underline"
+        <span className="min-w-0 flex-1">
+          <span className="block break-words text-[13px] font-medium leading-snug text-main">{item.headline}</span>
+          <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] leading-relaxed text-dim">
+            <span className="font-semibold uppercase tracking-wide text-sub">{item.ticker}</span>
+            {item.company && item.company.toUpperCase() !== item.ticker.toUpperCase() && (
+              <>
+                <span aria-hidden>·</span>
+                <span className="break-words">{item.company}</span>
+              </>
+            )}
+            <span aria-hidden>·</span>
+            <span>{item.category}</span>
+            <span aria-hidden>·</span>
+            <span>{item.source}</span>
+            <span aria-hidden>·</span>
+            <time dateTime={item.publishedAt} title={absoluteTime(item.publishedAt)}>
+              {relativeTime(item.publishedAt)}
+            </time>
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2 pt-0.5">
+          <span className="hidden text-right sm:block">
+            <span className="block text-[9px] font-semibold uppercase tracking-[0.12em] text-dim">Signal</span>
+            <span className="money block text-[12px] font-medium text-sub">{item.score}</span>
+          </span>
+          <Chevron />
+        </span>
+      </summary>
+      <div className="mb-1 ml-[18px] border-l border-[var(--border-hairline)] pl-3.5">
+        <p className="break-words text-[11.5px] leading-relaxed text-sub">{item.summary}</p>
+        <div className="mt-2 flex flex-wrap items-center gap-3 pb-2 text-[10.5px]">
+          {item.pdfUrl ? (
+            <a
+              href={item.pdfUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-sub underline-offset-2 transition hover:text-main hover:underline"
+            >
+              Official PDF ↗
+            </a>
+          ) : (
+            <span className="text-dim">No attachment filed</span>
+          )}
+          <button
+            type="button"
+            onClick={() => onAsk(item)}
+            className="font-medium text-[var(--emerald-text)] underline-offset-2 transition hover:underline"
           >
-            Official PDF ↗
-          </a>
-        ) : (
-          <span className="text-[10.5px] text-dim">No attachment filed</span>
-        )}
-        <button
-          type="button"
-          onClick={() => onAsk(item)}
-          className="text-[10.5px] font-medium text-[var(--emerald-text)] underline-offset-2 transition hover:underline"
-        >
-          Ask AI →
-        </button>
+            Ask AI →
+          </button>
+          <span className="ml-auto text-[10px] text-dim">{absoluteTime(item.publishedAt)}</span>
+        </div>
       </div>
-    </article>
+    </details>
   );
 }
 
-function Skeletons({ count = 4 }: { count?: number }) {
+function Skeletons({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="grid gap-3 md:grid-cols-2" aria-hidden>
-      {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="surface-card rounded-2xl p-4">
-          <div className="h-3 w-32 animate-pulse rounded bg-[var(--bg-subtle)]" />
-          <div className="mt-3 h-4 w-3/4 animate-pulse rounded bg-[var(--bg-subtle)]" />
-          <div className="mt-2 h-3 w-full animate-pulse rounded bg-[var(--bg-subtle)]" />
-          <div className="mt-1.5 h-3 w-5/6 animate-pulse rounded bg-[var(--bg-subtle)]" />
-          <div className="mt-3 h-3 w-24 animate-pulse rounded bg-[var(--bg-subtle)]" />
+    <div className="divide-y divide-[var(--border-hairline)]" aria-hidden>
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="flex items-start gap-3 py-3.5">
+          <div className="mt-1.5 h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--bg-subtle)]" />
+          <div className="min-w-0 flex-1">
+            <div className="h-3.5 w-2/3 animate-pulse rounded bg-[var(--bg-subtle)]" />
+            <div className="mt-2 h-2.5 w-1/3 animate-pulse rounded bg-[var(--bg-subtle)]" />
+          </div>
+          <div className="h-3 w-8 animate-pulse rounded bg-[var(--bg-subtle)]" />
         </div>
       ))}
     </div>
@@ -150,7 +170,7 @@ function Skeletons({ count = 4 }: { count?: number }) {
 }
 
 /**
- * Full, filterable exchange-disclosure feed. Every card is a real BSE filing
+ * Full, filterable exchange-disclosure feed. Every row is a real BSE filing
  * (or a stored filing when BSE could not be reached) with a link to the primary
  * PDF. There is no placeholder text and no generated announcement.
  */
@@ -166,6 +186,7 @@ export function AnnouncementsFeed({
   const { data, loading, error, days, setDays, retry } = state;
   const [sentiment, setSentiment] = useState<"all" | AnnouncementSentiment>("all");
   const [ticker, setTicker] = useState("all");
+  const [showAll, setShowAll] = useState(false);
 
   const tickers = useMemo(() => {
     const set = new Set<string>();
@@ -185,21 +206,46 @@ export function AnnouncementsFeed({
   }, [data, sentiment, ticker]);
 
   const activeFilters = sentiment !== "all" || ticker !== "all";
+  const allItems = data?.announcements ?? [];
+  const materialItems = items.filter((item) => item.sentiment !== "neutral" || item.score > 20);
+  const preview = activeFilters || showAll ? items : (materialItems.length > 0 ? materialItems : items).slice(0, 5);
+  const counts = data?.meta.counts;
+
+  const heading = activeFilters
+    ? `${items.length} matching ${pluralize(items.length, "filing")}`
+    : showAll
+      ? `All ${items.length} ${pluralize(items.length, "filing")}`
+      : materialItems.length > 0
+        ? `${countWord(Math.min(materialItems.length, 5))} ${materialItems.length === 1 ? "filing that matters" : "filings that matter"}`
+        : `${countWord(Math.min(items.length, 5))} recent ${pluralize(Math.min(items.length, 5), "filing")}`;
+
+  const hiddenCount = !activeFilters && !showAll ? Math.max(0, items.length - preview.length) : 0;
 
   return (
-    <section className="surface-card min-w-0 rounded-2xl p-4 sm:p-5" aria-label="Exchange announcements">
+    <section
+      id="management-filings"
+      className="surface-card min-w-0 rounded-2xl p-4 sm:p-5"
+      aria-label="Exchange filings"
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold tracking-tight text-main">Exchange filings</h2>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-sub">
-            {loading
-              ? "Loading official exchange filings for these holdings…"
-              : data
-                ? `${data.announcements.length} disclosure${data.announcements.length === 1 ? "" : "s"} across ${data.meta.equityHoldings} equity holdings · ${data.meta.counts.negative} negative, ${data.meta.counts.positive} positive`
-                : "Official exchange filings for the companies you own."}
-          </p>
+          <Eyebrow>Exchange filings · {days} days</Eyebrow>
+          <h2 className="mt-1 text-base font-semibold tracking-tight text-main">{heading}</h2>
         </div>
+        {data && (
+          <p className="max-w-md text-right text-[10.5px] leading-relaxed text-dim sm:text-[11px]">
+            {data.announcements.length} {pluralize(data.announcements.length, "filing")} for your holdings ·{" "}
+            {data.meta.counts.negative} negative · {data.meta.counts.positive} positive · {data.meta.counts.neutral}{" "}
+            routine
+          </p>
+        )}
       </div>
+
+      {loading && !data ? (
+        <p className="mt-1 text-[11px] leading-relaxed text-sub">
+          Loading official exchange filings for these holdings…
+        </p>
+      ) : null}
 
       <div className="mt-3 flex flex-col gap-2 border-b border-[var(--border-hairline)] pb-3 sm:flex-row sm:flex-wrap sm:items-center">
         <label className="sr-only" htmlFor="announcement-days">
@@ -208,7 +254,10 @@ export function AnnouncementsFeed({
         <select
           id="announcement-days"
           value={days}
-          onChange={(e) => setDays(Number(e.target.value) as 7 | 30 | 90)}
+          onChange={(e) => {
+            setDays(Number(e.target.value) as 7 | 30 | 90);
+            setShowAll(false);
+          }}
           className="input-clean min-h-8 rounded-lg px-2 py-1 text-[11px] font-medium"
         >
           {TIMEFRAMES.map((t) => (
@@ -219,20 +268,31 @@ export function AnnouncementsFeed({
         </select>
 
         <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter by sentiment">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setSentiment(f.id)}
-              aria-pressed={sentiment === f.id}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                sentiment === f.id ? "tint-neutral" : "text-sub hover:bg-[var(--bg-hover)] hover:text-main"
-              }`}
-            >
-              {f.id !== "all" && <span className={`h-1.5 w-1.5 rounded-full ${DOT[f.id]}`} aria-hidden />}
-              {f.label}
-            </button>
-          ))}
+          {FILTERS.map((f) => {
+            const count = counts
+              ? f.id === "all"
+                ? data?.announcements.length
+                : counts[f.id]
+              : undefined;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => {
+                  setSentiment(f.id);
+                  setShowAll(false);
+                }}
+                aria-pressed={sentiment === f.id}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                  sentiment === f.id ? "tint-neutral" : "text-sub hover:bg-[var(--bg-hover)] hover:text-main"
+                }`}
+              >
+                {f.id !== "all" && <span className={`h-1.5 w-1.5 rounded-full ${DOT[f.id]}`} aria-hidden />}
+                {f.label}
+                {count !== undefined && <span className="money text-[10px] opacity-65">{count}</span>}
+              </button>
+            );
+          })}
         </div>
 
         <label className="sr-only" htmlFor="announcement-ticker">
@@ -241,7 +301,10 @@ export function AnnouncementsFeed({
         <select
           id="announcement-ticker"
           value={ticker}
-          onChange={(e) => setTicker(e.target.value)}
+          onChange={(e) => {
+            setTicker(e.target.value);
+            setShowAll(false);
+          }}
           className="input-clean min-h-8 rounded-lg px-2 py-1 text-[11px] font-medium sm:ml-auto"
         >
           <option value="all">All holdings</option>
@@ -253,11 +316,11 @@ export function AnnouncementsFeed({
         </select>
       </div>
 
-      <div className="mt-3">
-        {loading ? (
+      <div className="mt-1">
+        {loading && !data ? (
           <Skeletons />
-        ) : error ? (
-          <div className="rounded-xl border border-[var(--rose-edge)] bg-[var(--rose-bg)] px-4 py-5 text-center">
+        ) : error && !data ? (
+          <div className="my-3 rounded-xl border border-[var(--rose-edge)] bg-[var(--rose-bg)] px-4 py-5 text-center">
             <p className="text-xs font-medium text-[var(--rose-text)]">The exchange feed could not be loaded.</p>
             <p className="mt-1 break-words text-[11px] leading-relaxed text-sub">{error}</p>
             <button
@@ -268,26 +331,26 @@ export function AnnouncementsFeed({
               Retry
             </button>
           </div>
-        ) : items.length === 0 ? (
-          <div className="rounded-xl bg-[var(--bg-subtle)] px-4 py-8 text-center">
+        ) : preview.length === 0 ? (
+          <div className="my-3 rounded-xl bg-[var(--bg-subtle)] px-4 py-8 text-center">
             <p className="text-xs leading-relaxed text-sub">
               {activeFilters
                 ? "No filing matches these filters. Clear the sentiment or stock filter."
                 : data?.meta.emptyState ?? "No corporate announcements were filed in this window."}
             </p>
-            {activeFilters && (
+            {activeFilters ? (
               <button
                 type="button"
                 onClick={() => {
                   setSentiment("all");
                   setTicker("all");
+                  setShowAll(false);
                 }}
                 className="mt-2 text-[11px] font-medium text-[var(--emerald-text)] hover:underline"
               >
                 Clear filters
               </button>
-            )}
-            {!activeFilters && (
+            ) : (
               <button
                 type="button"
                 onClick={retry}
@@ -298,13 +361,51 @@ export function AnnouncementsFeed({
             )}
           </div>
         ) : (
-          <div className="grid gap-3 md:grid-cols-2">
-            {items.map((item) => (
-              <Card key={item.id} item={item} onAsk={onAsk} />
+          <div className="divide-y divide-[var(--border-hairline)]">
+            {preview.map((item) => (
+              <FilingRow key={item.id} item={item} onAsk={onAsk} />
             ))}
           </div>
         )}
       </div>
+
+      {!loading && !error && preview.length > 0 && (
+        <div className="mt-1 border-t border-[var(--border-hairline)] pt-2">
+          {!activeFilters && hiddenCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAll(true)}
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sub transition hover:text-main"
+            >
+              Show {showAll ? "" : "the "}
+              {hiddenCount} other recent {pluralize(hiddenCount, "filing")}
+              <span aria-hidden>↓</span>
+            </button>
+          )}
+          {!activeFilters && showAll && allItems.length > 5 && (
+            <button
+              type="button"
+              onClick={() => setShowAll(false)}
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sub transition hover:text-main"
+            >
+              Show fewer
+              <span aria-hidden>↑</span>
+            </button>
+          )}
+          {activeFilters && items.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSentiment("all");
+                setTicker("all");
+              }}
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sub transition hover:text-main"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
 
       {data && (data.meta.storedFallbacks.length > 0 || data.meta.failed.length > 0) && (
         <p className="mt-3 text-[10px] leading-relaxed text-dim">
@@ -319,6 +420,11 @@ export function AnnouncementsFeed({
             } could not be read from BSE just now (${data.meta.failed[0].reason}).`}
         </p>
       )}
+
+      <p className="mt-3 border-t border-[var(--border-hairline)] pt-3 text-[10px] leading-relaxed text-dim">
+        Signal scores how much an exchange filing could change the business picture; it is not a price call. Open a
+        filing to read its factual summary and the linked exchange PDF.
+      </p>
     </section>
   );
 }

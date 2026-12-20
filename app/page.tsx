@@ -14,10 +14,7 @@ import { DeepDive } from "./components/DeepDive";
 import { TaxSurveillancePanel } from "./components/TaxSurveillancePanel";
 import { IdentityBar } from "./components/workspace/IdentityBar";
 import { OverviewTab } from "./components/workspace/OverviewTab";
-import { PortfolioHealthCard } from "./components/workspace/PortfolioHealthCard";
-import { PromiseDeliveryLedger } from "./components/workspace/PromiseDeliveryLedger";
-import { RecentIposPanel } from "./components/workspace/RecentIposPanel";
-import { AnnouncementsFeed } from "./components/workspace/AnnouncementsFeed";
+import { ManagementPage } from "./components/workspace/ManagementPage";
 import { useAnnouncements } from "./components/workspace/useAnnouncements";
 import { RisksTab } from "./components/workspace/RisksTab";
 import { AskPanel } from "./components/workspace/AskPanel";
@@ -45,13 +42,12 @@ function wait(ms: number): Promise<void> {
 
 /* -------------------------------------------------------- management views */
 
-type ManagementView = "health" | "announcements" | "ipo";
-
-const MANAGEMENT_VIEWS: Array<{ id: ManagementView; label: string }> = [
-  { id: "health", label: "Health & Promises" },
-  { id: "announcements", label: "Announcements" },
-  { id: "ipo", label: "IPO & Reg-32" },
-];
+type ManagementAnchor =
+  | "management-health"
+  | "management-audit"
+  | "management-ledger"
+  | "management-filings"
+  | "management-ipo";
 
 /* ------------------------------------------------------------------- page */
 
@@ -70,7 +66,7 @@ export default function HomePage() {
   const [openTicker, setOpenTicker] = useState<string | null>(null);
   const [flags, setFlags] = useState<FlagsResponse | null>(null);
   const [flagsLoading, setFlagsLoading] = useState(false);
-  const [managementView, setManagementView] = useState<ManagementView>("health");
+  const [managementAnchor, setManagementAnchor] = useState<ManagementAnchor | null>(null);
   const [announcementViewKey, setAnnouncementViewKey] = useState(0);
   const [question, setQuestion] = useState("");
   const [portfolioAsk, setPortfolioAsk] = useState<PortfolioResult | null>(null);
@@ -165,7 +161,7 @@ export default function HomePage() {
         setAskHistory([]);
         setPortfolioAsk(null);
         setTab("overview");
-        setManagementView("health");
+        setManagementAnchor(null);
       } catch (err) {
         setData(null);
         setError(err instanceof Error ? err.message : "Could not analyse this file.");
@@ -327,6 +323,34 @@ export default function HomePage() {
     );
   }, [data]);
 
+  // Company names for the editorial promise and tax rows. The deterministic
+  // engines identify a company by ticker; the health flags and filings carry
+  // the fuller name, so merge whichever records are already loaded.
+  const companyNames = useMemo(() => {
+    const names: Record<string, string> = {};
+    for (const item of announcements.data?.announcements ?? []) {
+      if (item.company) names[item.ticker.toUpperCase()] = item.company;
+    }
+    for (const bucket of ["red", "watch", "green"] as const) {
+      for (const flag of flags?.health?.[bucket] ?? []) {
+        if (flag.company) names[flag.ticker.toUpperCase()] = flag.company;
+      }
+    }
+    return names;
+  }, [announcements.data, flags]);
+
+  // Overview jumps into the unified Management page; scroll after the tab has
+  // become visible so the requested section is actually laid out.
+  useEffect(() => {
+    if (tab !== "ipo" || !managementAnchor) return;
+    const id = managementAnchor;
+    const timer = window.setTimeout(() => {
+      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setManagementAnchor(null);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [tab, managementAnchor]);
+
   async function askPortfolio(qRaw: string) {
     const q = qRaw.trim();
     if (!data || q.length < 3 || asking) return;
@@ -432,7 +456,7 @@ export default function HomePage() {
     setFlags(null);
     setQuestion("");
     setPortfolioAsk(null);
-    setManagementView("health");
+    setManagementAnchor(null);
     setTab("overview");
     scanningRef.current = new Set();
   }
@@ -601,7 +625,7 @@ export default function HomePage() {
                       onScan={(ticker) => void scanTicker(ticker)}
                       onOpen={setOpenTicker}
                       onNavigate={(next) => {
-                        if (next === "ipo") setManagementView("health");
+                        if (next === "ipo") setManagementAnchor("management-health");
                         setTab(next);
                       }}
                       health={flags?.health ?? null}
@@ -614,7 +638,7 @@ export default function HomePage() {
                         // Start from an unfiltered feed; the window the user
                         // picked stays as-is.
                         setAnnouncementViewKey((key) => key + 1);
-                        setManagementView("announcements");
+                        setManagementAnchor("management-filings");
                         setTab("ipo");
                       }}
                       onAskAnnouncement={askAboutAnnouncement}
@@ -635,94 +659,32 @@ export default function HomePage() {
                   </div>
 
                   <div className={tab === "ipo" ? undefined : "tab-offscreen"}>
-                    <section className="space-y-4">
-                      <div>
-                        <h1 className="text-xl font-semibold tracking-tight text-main">
-                          Management &amp; earnings signals
-                        </h1>
-                        <p className="mt-1 text-sm text-sub">
-                          The flags across your holdings, what management promised, and what the quarters actually
-                          delivered.
-                        </p>
-                      </div>
-
-                      <div
-                        role="tablist"
-                        aria-label="Management views"
-                        className="flex flex-wrap items-center gap-1"
-                      >
-                        {MANAGEMENT_VIEWS.map((view) => (
-                          <button
-                            key={view.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={managementView === view.id}
-                            onClick={() => setManagementView(view.id)}
-                            className={`rounded-lg px-3 py-1.5 text-[11.5px] font-medium transition ${
-                              managementView === view.id
-                                ? "tint-neutral"
-                                : "text-sub hover:bg-[var(--bg-hover)] hover:text-main"
-                            }`}
-                          >
-                            {view.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      {diagnostics.error && managementView !== "announcements" && (
-                        <p className="break-words rounded-xl border border-[var(--amber-edge)] bg-[var(--amber-bg)] px-3 py-2 text-[11px] leading-relaxed text-[var(--amber-text)]">
-                          {diagnostics.error}
-                        </p>
-                      )}
-
-                      {managementView === "health" && (
-                        <>
-                          <PortfolioHealthCard
-                            health={flags?.health ?? null}
-                            loading={flagsLoading}
-                            variant="full"
-                            onOpen={setOpenTicker}
-                            onRetry={() => void loadPortfolioFlags(data)}
-                          />
-                          <PromiseDeliveryLedger ledger={diagnostics.ledger} loading={diagnostics.loading} />
-                        </>
-                      )}
-
-                      {managementView === "announcements" && (
-                        <AnnouncementsFeed
-                          key={announcementViewKey}
-                          state={announcements}
-                          holdings={data.holdings}
-                          onAsk={askAboutAnnouncement}
-                        />
-                      )}
-
-                      {managementView === "ipo" &&
-                        (recentIpos ? (
-                          <RecentIposPanel data={recentIpos} />
-                        ) : (
-                          <p className="rounded-xl bg-[var(--bg-subtle)] px-4 py-6 text-center text-[11px] leading-relaxed text-sub">
-                            No recent IPO or Reg-32 lock-in records for these holdings.
-                          </p>
-                        ))}
-                    </section>
+                    <ManagementPage
+                      holdings={data.holdings}
+                      asOfDate={data.meta.asOfDate}
+                      flags={flags}
+                      flagsLoading={flagsLoading}
+                      ledger={diagnostics.ledger}
+                      ledgerLoading={diagnostics.loading}
+                      diagnosticsError={diagnostics.error}
+                      recentIpos={recentIpos}
+                      diagnosticsLoading={diagnostics.loading}
+                      announcements={announcements}
+                      announcementViewKey={announcementViewKey}
+                      companyNames={companyNames}
+                      onOpen={setOpenTicker}
+                      onRetryHealth={() => void loadPortfolioFlags(data)}
+                      onAskAnnouncement={askAboutAnnouncement}
+                    />
                   </div>
 
                   <div className={tab === "tax" ? undefined : "tab-offscreen"}>
-                    <section className="space-y-4">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <h1 className="text-xl font-semibold tracking-tight text-main">Tax Savings</h1>
-                          <p className="mt-1 text-sm text-sub">
-                            Harvest short-term losses before 31 March and see exchange surveillance flags.
-                          </p>
-                        </div>
-                        <span className="text-[10px] font-medium uppercase tracking-wide text-dim">
-                          Estimate, not advice
-                        </span>
-                      </div>
-                      <TaxSurveillancePanel tax={tax} surveillance={data.risk.surveillance} />
-                    </section>
+                    <TaxSurveillancePanel
+                      tax={tax}
+                      surveillance={data.risk.surveillance}
+                      asOfDate={data.meta.asOfDate}
+                      companyNames={companyNames}
+                    />
                   </div>
 
                   <div className={tab === "ask" ? undefined : "tab-offscreen"}>
