@@ -157,6 +157,33 @@ export function AskPanel({
             </div>
           )}
 
+          {result.status === "answered" && (result.explanation || (result.factsUsed && result.factsUsed.length > 0)) && (
+            <details className="mt-2 text-[11px] text-sub">
+              <summary className="cursor-pointer font-medium text-dim hover:text-sub">How calculated</summary>
+              {result.explanation && <p className="mt-1.5 leading-relaxed">{result.explanation}</p>}
+              {result.factsUsed && result.factsUsed.length > 0 && (
+                <p className="mt-1 text-[10px] text-dim">Inputs: {result.factsUsed.join(", ")}</p>
+              )}
+              {result.intent && <p className="mt-1 text-[10px] text-dim">Intent: {result.intent}</p>}
+            </details>
+          )}
+
+          {result.status === "answered" && result.suggestions && result.suggestions.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {result.suggestions.slice(0, 4).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => onChip(s)}
+                  disabled={asking}
+                  className="tint-neutral rounded-full px-2.5 py-1 text-[10px] font-medium transition hover:opacity-80 disabled:opacity-50"
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[10px] text-dim">
             <span className="rounded-full bg-[var(--bg-surface)] px-2 py-0.5">{result.basis}</span>
             {result.verification && !result.verification.passed && (

@@ -77,6 +77,15 @@ export default function HomePage() {
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState<string | null>(null);
   const [askErrorKind, setAskErrorKind] = useState<"db" | "generic">("generic");
+  const [askHistory, setAskHistory] = useState<
+    Array<{
+      question: string;
+      intent?: string;
+      entities?: string[];
+      answer?: string;
+      factsUsed?: string[];
+    }>
+  >([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const scanningRef = useRef<Set<string>>(new Set());
 
@@ -153,6 +162,8 @@ export default function HomePage() {
         setNewlyIndexed(new Set());
         setScan({});
         setFlags(null);
+        setAskHistory([]);
+        setPortfolioAsk(null);
         setTab("overview");
         setManagementView("health");
       } catch (err) {
@@ -336,7 +347,20 @@ export default function HomePage() {
             isEtf: h.isEtf,
             pnl: h.pnl,
             investedValue: h.investedValue,
+            isin: h.isin,
+            qty: h.qty,
+            avgPrice: h.avgPrice,
+            ltp: h.ltp,
+            qtyLongTerm: h.qtyLongTerm ?? null,
           })),
+          extras: {
+            surveillance: data.risk.surveillance?.rows ?? [],
+            ledger: diagnostics.ledger ?? null,
+            ipo: diagnostics.ipo ?? null,
+            contagion: diagnostics.contagion ?? null,
+            health: flags?.health ?? null,
+            history: askHistory.slice(-6),
+          },
         }),
       });
       const json = (await res.json()) as PortfolioResult & ApiError;
@@ -351,6 +375,18 @@ export default function HomePage() {
         );
       }
       setPortfolioAsk(json);
+      if (json.answer && json.status !== "error") {
+        setAskHistory((prev) => [
+          ...prev.slice(-5),
+          {
+            question: q,
+            intent: json.intent,
+            entities: json.entities,
+            answer: json.answer?.slice(0, 1000),
+            factsUsed: json.factsUsed,
+          },
+        ]);
+      }
     } catch (err) {
       setAskError(err instanceof Error ? err.message : "The question could not be answered.");
     } finally {

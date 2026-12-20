@@ -286,6 +286,11 @@ export interface PortfolioResult {
   provider?: string;
   latencyMs?: number;
   detail?: string;
+  intent?: string;
+  entities?: string[];
+  factsUsed?: string[];
+  suggestions?: string[];
+  explanation?: string;
   verification?: VerificationSummary;
 }
 
