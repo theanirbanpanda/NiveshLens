@@ -64,7 +64,7 @@ Public API routes are protected by DB-backed per-IP minute/day limits and shared
 | `npm run test:features` | Deterministic Prompt 2 gate: contagion shock arithmetic, ETF bypass, quote drop, Reg-32 ±0.5%, T+3 estimate, overhang, promise classification, absence detection and FY26–27 tax math. |
 | `npm run test:imports` | Deterministic broker-import gate: canonical template across Zerodha sample, Groww/Dhan/INDmoney/generic files, grouped headers, legacy `.xls`, mislabeled CSV, duplicate/broken rows and manual mapping. |
 | `npm run test:hardening` | Prompt 1 hardening gate (indexes, verification, SEBI/IPI, latency). |
-| `npm run test:mcp` | Stateless MCP smoke test: initialize, `tools/list`, a real DB-backed tool call, bad-input/unknown-method handling and the optional Bearer guard. |
+| `npm run test:mcp` | Stateless MCP smoke test: initialize, `tools/list`, a real DB-backed tool call, bad-input/unknown-method handling and public production access. |
 | `npm run check:parser` | Parses the local fixture and prints the deterministic risk report. |
 | `npx tsx scripts/ingest-from-filings.ts` | Index freshly-synced Reg-30/32 filings: page-preserving chunks, contextual header, Gemini `gemini-embedding-001` (768-d) embeddings, idempotent by PDF `sha256`. |
 | `npx tsx scripts/backfill-contextual.ts` | Backfill the deterministic company / doc-type / quarter / page header into `filing_chunks.contextual_content`. |
@@ -92,7 +92,7 @@ Daily prices apply `PRICE_RETENTION_DAYS` (default 90; `0` keeps everything). Th
 
 ## MCP
 
-The header's **MCP Server** panel shows the exact endpoint and copy-paste configs for Claude Code, Cursor, VS Code and stdio-only clients. `POST /api/mcp` implements `initialize`, `tools/list`, `tools/call` and `ping`; notifications return `202`. Set `NIVESHLENS_MCP_TOKEN` to require `Authorization: Bearer <token>` — when unset, production fails closed (`MCP_REQUIRE_TOKEN=1` enforces the same locally) while plain local dev remains open for convenience. Every tool call is a Postgres read that carries page-level citations; unindexed symbols return `status: "unindexed"` rather than an estimate.
+The header's **MCP Server** panel shows the exact endpoint and copy-paste configs for Claude Code, Cursor, VS Code and stdio-only clients. `POST /api/mcp` implements `initialize`, `tools/list`, `tools/call` and `ping`; notifications return `202`. The endpoint is public, read-only, and rate-limited — no API key or Bearer token is required. Every tool call is a Postgres read that carries page-level citations; unindexed symbols return `status: "unindexed"` rather than an estimate.
 
 ## Corpus
 

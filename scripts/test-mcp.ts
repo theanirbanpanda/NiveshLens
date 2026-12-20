@@ -8,8 +8,8 @@ import { POST } from "../app/api/mcp/route";
  *
  * Calls the route handler directly, so it needs no running dev server. It
  * covers initialize, the initialized notification, tools/list, a real DB-backed
- * tool call, bad-input isError handling, unknown methods/tools, and the optional
- * Bearer guard. No model is called.
+ * tool call, bad-input isError handling, unknown methods/tools, and public
+ * production access without a Bearer token. No model is called.
  */
 
 loadEnv();
@@ -166,33 +166,25 @@ async function main() {
       : `status=${sampleValue?.status ?? "—"}`,
   );
 
-  const token = "mcp-smoke-token";
-  const previous = process.env.NIVESHLENS_MCP_TOKEN;
-  process.env.NIVESHLENS_MCP_TOKEN = token;
-  const unauthorized = await rpc({ jsonrpc: "2.0", id: 7, method: "initialize" });
-  const authorized = await rpc(
-    { jsonrpc: "2.0", id: 8, method: "initialize" },
-    { authorization: `Bearer ${token}` },
-  );
-  if (previous === undefined) delete process.env.NIVESHLENS_MCP_TOKEN;
-  else process.env.NIVESHLENS_MCP_TOKEN = previous;
-  check(
-    "Bearer guard · 401 without / 200 with",
-    unauthorized.status === 401 && authorized.status === 200,
-    `without=${unauthorized.status} with=${authorized.status}`,
-  );
-
   const previousNodeEnv = process.env.NODE_ENV;
+  const previousToken = process.env.NIVESHLENS_MCP_TOKEN;
   delete process.env.NIVESHLENS_MCP_TOKEN;
   Object.assign(process.env, { NODE_ENV: "production" });
-  const failClosed = await rpc({ jsonrpc: "2.0", id: 9, method: "initialize" });
+  const publicInProduction = await rpc({ jsonrpc: "2.0", id: 9, method: "initialize" });
+  const withIgnoredBearer = await rpc(
+    { jsonrpc: "2.0", id: 10, method: "initialize" },
+    { authorization: "Bearer any-value" },
+  );
   Object.assign(process.env, { NODE_ENV: previousNodeEnv });
-  if (previous === undefined) delete process.env.NIVESHLENS_MCP_TOKEN;
-  else process.env.NIVESHLENS_MCP_TOKEN = previous;
+  if (previousToken === undefined) delete process.env.NIVESHLENS_MCP_TOKEN;
+  else process.env.NIVESHLENS_MCP_TOKEN = previousToken;
   check(
-    "Production fail-closed when token is unset",
-    failClosed.status === 401,
-    `status=${failClosed.status}`,
+    "Public endpoint · production works without a token",
+    publicInProduction.status === 200 &&
+      (publicInProduction.json as { result?: { serverInfo?: { name?: string } } })?.result?.serverInfo
+        ?.name === "niveshlens-mcp" &&
+      withIgnoredBearer.status === 200,
+    `no-token=${publicInProduction.status} bearer=${withIgnoredBearer.status}`,
   );
 
   console.log(`\n${passed}/${passed + failed} MCP checks passed${failed === 0 ? "" : " · FAILURES ABOVE"}\n`);

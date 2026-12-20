@@ -179,7 +179,7 @@ export function ConnectAiPanel({
       if (init.status === 401) {
         setTest({
           ok: false,
-          text: "HTTP 401 · this server requires an Authorization: Bearer token. Add the header in your AI client.",
+          text: "HTTP 401 · the endpoint rejected the MCP handshake.",
         });
         return;
       }
@@ -399,10 +399,8 @@ export function ConnectAiPanel({
                   portfolio upload or credentials.
                 </p>
                 <p className="mt-2">
-                  If the server sets <code className="text-sub">NIVESHLENS_MCP_TOKEN</code>, every client must send{" "}
-                  <code className="text-sub">Authorization: Bearer &lt;token&gt;</code>. For JSON configs, add it
-                  under a <code className="text-sub">headers</code> object beside{" "}
-                  <code className="text-sub">url</code>. The test above returns 401 when a token is required.
+                  This endpoint is public and read-only — no API key, sign-in or Bearer token is required. Requests are
+                  rate-limited, and every tool call only reads indexed data.
                 </p>
               </div>
             </div>

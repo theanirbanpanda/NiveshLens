@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import { MCP_TOOLS, callMcpTool, McpToolError } from "@/lib/mcpServer";
 import { readJsonBody, isBodyTooLarge } from "@/lib/http";
 import { enforceRateLimit } from "@/lib/rateLimit";
@@ -10,11 +9,6 @@ const PROTOCOL_VERSION = "2025-03-26";
 const SERVER_INFO = { name: "niveshlens-mcp", version: "1.0.0" };
 
 type RpcId = number | string | null;
-
-interface RpcError {
-  code: number;
-  message: string;
-}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -28,22 +22,6 @@ function json(body: unknown, status = 200): Response {
 
 function rpcError(id: RpcId, code: number, message: string): Response {
   return json({ jsonrpc: "2.0", id, error: { code, message } });
-}
-
-function isAuthorized(request: Request): boolean {
-  const expected = process.env.NIVESHLENS_MCP_TOKEN;
-  if (!expected) {
-    // Local dev stays open for convenience; a deployed production endpoint
-    // must never default to unauthenticated access when the secret is absent.
-    if (process.env.NODE_ENV === "production" || process.env.MCP_REQUIRE_TOKEN === "1") return false;
-    return true;
-  }
-  const header = request.headers.get("authorization") ?? "";
-  if (!header.startsWith("Bearer ")) return false;
-  const provided = header.slice("Bearer ".length);
-  const a = Buffer.from(provided);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function toolError(id: RpcId, message: string): Response {
@@ -60,11 +38,10 @@ function toolError(id: RpcId, message: string): Response {
 /**
  * Stateless Streamable HTTP MCP endpoint.
  *
- * POST-only JSON-RPC 2.0 over the Node runtime. NIVESHLENS_MCP_TOKEN is the
- * Bearer guard. In production it fails closed when the secret is unset; only
- * local development allows requests without it. No MCP session state, broker
- * credentials or tokens are stored. Tool calls are DB reads only — no model,
- * no crawl, no PDF download.
+ * POST-only JSON-RPC 2.0 over the Node runtime. This is a public, read-only
+ * endpoint: no API key or Bearer token is required, and rate limits still
+ * apply. No MCP session state, broker credentials or tokens are stored. Tool
+ * calls are DB reads only — no model, no crawl, no PDF download.
  */
 export async function POST(request: Request): Promise<Response> {
   const limited = await enforceRateLimit(request, {
@@ -75,10 +52,6 @@ export async function POST(request: Request): Promise<Response> {
     globalPerDay: 3000,
   });
   if (limited) return limited;
-  if (!isAuthorized(request)) {
-    const error: RpcError = { code: -32001, message: "Unauthorized: invalid or missing Bearer token." };
-    return json({ jsonrpc: "2.0", id: null, error }, 401);
-  }
 
   let body: unknown;
   try {
