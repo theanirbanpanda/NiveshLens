@@ -299,7 +299,7 @@ export function TaxSurveillancePanel({
               </div>
               <div className="min-w-0">
                 <p className="text-[9px] font-semibold uppercase tracking-[0.12em] text-dim">Net saving</p>
-                <p className="money mt-1 break-words text-xl font-semibold leading-none tracking-tight text-[var(--emerald-text)]">
+                <p className="money mt-1 break-words text-xl font-semibold leading-none tracking-tight text-[var(--accent-text)]">
                   {money.format(tax.netTaxSavingsInr)}
                 </p>
               </div>
@@ -332,7 +332,7 @@ export function TaxSurveillancePanel({
           label="Saving after STT"
           value={money.format(tax.netTaxSavingsInr)}
           caption={savingCaption}
-          tone={tax.netTaxSavingsInr > 0 ? "emerald" : "main"}
+          tone={tax.netTaxSavingsInr > 0 ? "accent" : "main"}
         />
         <StatCell
           label="Tenure coverage"
@@ -353,7 +353,7 @@ export function TaxSurveillancePanel({
                 ? `${countWord(rows.length)} short-term ${pluralize(rows.length, "loss", "losses")}`
                 : "No harvest trade recommended"}
               {hasHarvest && (
-                <span className="money rounded-full tint-emerald px-2 py-0.5 text-[10px] font-semibold">
+                <span className="money rounded-full tint-accent px-2 py-0.5 text-[10px] font-semibold">
                   {rows.length}
                 </span>
               )}
@@ -418,7 +418,7 @@ export function TaxSurveillancePanel({
                       <span className="text-[9px] font-semibold uppercase tracking-wide text-dim md:hidden">
                         Net saving
                       </span>
-                      <span className="money text-[13px] font-semibold text-[var(--emerald-text)]">
+                      <span className="money text-[13px] font-semibold text-[var(--accent-text)]">
                         +{inrExact(row.netSavingInr)}
                       </span>
                     </div>
@@ -454,7 +454,7 @@ export function TaxSurveillancePanel({
                 <span className="text-[9px] font-semibold uppercase tracking-wide text-dim md:hidden">
                   Net saving
                 </span>
-                <span className="money text-[13px] font-semibold text-[var(--emerald-text)]">
+                <span className="money text-[13px] font-semibold text-[var(--accent-text)]">
                   +{inrExact(sumNet)}
                 </span>
               </div>
@@ -528,7 +528,7 @@ export function TaxSurveillancePanel({
                     <li key={winner.symbol} className="min-w-0">
                       <p className="flex flex-wrap items-baseline justify-between gap-2 text-[11px]">
                         <span className="font-medium text-main">{winner.symbol}</span>
-                        <span className="money text-[var(--emerald-text)]">
+                        <span className="money text-[var(--accent-text)]">
                           {inrExact(winner.unrealisedGainInr)} short-term gain
                         </span>
                       </p>

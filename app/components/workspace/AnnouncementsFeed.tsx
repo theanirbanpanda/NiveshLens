@@ -7,7 +7,7 @@ import { Chevron, Eyebrow, countWord, pluralize } from "./editorial";
 
 const DOT: Record<AnnouncementSentiment, string> = {
   negative: "bg-[var(--rose-text)]",
-  positive: "bg-[var(--emerald-text)]",
+  positive: "bg-[var(--accent-text)]",
   neutral: "bg-[var(--text-muted)]",
 };
 
@@ -55,7 +55,7 @@ function absoluteTime(iso: string): string {
   });
 }
 
-/** Red first, then green, then grey; newest first inside each band. */
+/** Red first, then positive, then grey; newest first inside each band. */
 function byMateriality(a: PortfolioAnnouncement, b: PortfolioAnnouncement): number {
   if (b.score !== a.score) return b.score - a.score;
   return new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
@@ -141,7 +141,7 @@ function FilingRow({
           <button
             type="button"
             onClick={() => onAsk(item)}
-            className="font-medium text-[var(--emerald-text)] underline-offset-2 transition hover:underline"
+            className="font-medium text-[var(--accent-text)] underline-offset-2 transition hover:underline"
           >
             Ask AI →
           </button>
@@ -346,7 +346,7 @@ export function AnnouncementsFeed({
                   setTicker("all");
                   setShowAll(false);
                 }}
-                className="mt-2 text-[11px] font-medium text-[var(--emerald-text)] hover:underline"
+                className="mt-2 text-[11px] font-medium text-[var(--accent-text)] hover:underline"
               >
                 Clear filters
               </button>
@@ -354,7 +354,7 @@ export function AnnouncementsFeed({
               <button
                 type="button"
                 onClick={retry}
-                className="mt-2 text-[11px] font-medium text-[var(--emerald-text)] hover:underline"
+                className="mt-2 text-[11px] font-medium text-[var(--accent-text)] hover:underline"
               >
                 Retry
               </button>
@@ -482,7 +482,7 @@ export function AnnouncementsPreview({
             <button
               type="button"
               onClick={retry}
-              className="shrink-0 text-[11px] font-medium text-[var(--emerald-text)] hover:underline"
+              className="shrink-0 text-[11px] font-medium text-[var(--accent-text)] hover:underline"
             >
               Retry
             </button>
@@ -527,7 +527,7 @@ export function AnnouncementsPreview({
                   <button
                     type="button"
                     onClick={() => onAsk(item)}
-                    className="text-[10px] font-medium text-[var(--emerald-text)] hover:underline"
+                    className="text-[10px] font-medium text-[var(--accent-text)] hover:underline"
                   >
                     Ask AI →
                   </button>

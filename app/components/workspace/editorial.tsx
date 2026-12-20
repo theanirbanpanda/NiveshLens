@@ -102,11 +102,11 @@ export function Eyebrow({ children, className = "" }: { children: React.ReactNod
   );
 }
 
-export type StatTone = "main" | "emerald" | "rose" | "amber" | "sub";
+export type StatTone = "main" | "accent" | "rose" | "amber" | "sub";
 
 const STAT_TONE: Record<StatTone, string> = {
   main: "text-main",
-  emerald: "text-[var(--emerald-text)]",
+  accent: "text-[var(--accent-text)]",
   rose: "text-[var(--rose-text)]",
   amber: "text-[var(--amber-text)]",
   sub: "text-sub",
@@ -134,7 +134,7 @@ export function StatCell({
 }) {
   return (
     <div className="min-w-0 bg-[var(--bg-surface)] px-4 py-4 sm:px-5">
-      <p className="truncate text-[10px] font-semibold uppercase tracking-[0.14em] text-dim">{label}</p>
+      <p className="break-words text-[10px] font-semibold uppercase leading-snug tracking-[0.14em] text-dim">{label}</p>
       <p className={`money mt-2 break-words text-2xl font-semibold leading-none tracking-tight ${STAT_TONE[tone]}`}>
         {value}
       </p>

@@ -277,7 +277,7 @@ function CheckBlock({
       </div>
 
       <div className="mt-3 flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]" aria-hidden>
-        <div className="h-full bg-[var(--emerald-strong)]" style={{ width: `${usedWidth}%` }} />
+        <div className="h-full bg-[var(--accent-strong)]" style={{ width: `${usedWidth}%` }} />
         <div className="h-full bg-[var(--rose-text)]" style={{ width: `${idleWidth}%` }} />
       </div>
 

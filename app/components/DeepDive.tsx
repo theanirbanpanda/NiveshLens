@@ -439,16 +439,16 @@ export function DeepDive({ ticker, onClose }: { ticker: string; onClose: () => v
           <button
             type="button"
             onClick={askAboutFlags}
-            className="group flex w-full items-center gap-2 rounded-xl border border-[var(--emerald-edge)] bg-[var(--emerald-bg)] px-3.5 py-2.5 text-left transition hover:border-[var(--emerald-text)]"
+            className="group flex w-full items-center gap-2 rounded-xl border border-[var(--accent-edge)] bg-[var(--accent-bg)] px-3.5 py-2.5 text-left transition hover:border-[var(--accent-text)]"
           >
-            <span className="text-sm text-[var(--emerald-text)]" aria-hidden>
+            <span className="text-sm text-[var(--accent-text)]" aria-hidden>
               ✦
             </span>
             <span className="min-w-0 flex-1 truncate text-xs font-medium text-main">
               “How do these flags affect {company}?”
             </span>
             <span
-              className="shrink-0 text-xs text-[var(--emerald-text)] transition group-hover:translate-x-0.5"
+              className="shrink-0 text-xs text-[var(--accent-text)] transition group-hover:translate-x-0.5"
               aria-hidden
             >
               →
@@ -514,7 +514,7 @@ function FundamentalsBlock({ fundamentals }: { fundamentals: Fundamentals }) {
             <span className="money text-[11px] text-main">
               {fundamentals.promoter.latestPct.toFixed(2)}%
               {fundamentals.promoter.changeBps !== null && fundamentals.promoter.changeBps !== 0 ? (
-                <span className={fundamentals.promoter.changeBps > 0 ? "text-emerald-400" : "text-[var(--rose-text)]"}>
+                <span className={fundamentals.promoter.changeBps > 0 ? "text-[var(--accent-text)]" : "text-[var(--rose-text)]"}>
                   {" "}
                   ({fundamentals.promoter.changeBps > 0 ? "+" : ""}
                   {fundamentals.promoter.changeBps} bps / 4Q)
@@ -572,7 +572,7 @@ function CategorisedColumn({
   run: AgentRun;
   empty: string;
 }) {
-  const dot = columnTone === "good" ? "bg-sky-400" : "bg-rose-400";
+  const dot = columnTone === "good" ? "bg-[var(--accent-text)]" : "bg-rose-400";
   const titleCls = columnTone === "good" ? "text-main" : "text-[var(--rose-text)]";
   const groups = useMemo(() => {
     const map = new Map<string, VerifiedBullet[]>();

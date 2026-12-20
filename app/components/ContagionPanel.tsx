@@ -78,7 +78,7 @@ function polarityWord(polarity: ScenarioImpact["polarity"]): string {
 
 function impactTone(value: number): string {
   if (value < 0) return "text-[var(--rose-text)]";
-  if (value > 0) return "text-[var(--emerald-text)]";
+  if (value > 0) return "text-[var(--accent-text)]";
   return "text-dim";
 }
 
@@ -540,7 +540,7 @@ function ScenarioCard({
               scenario.impactInr < 0
                 ? "var(--rose-text)"
                 : scenario.impactInr > 0
-                  ? "var(--emerald-text)"
+                  ? "var(--accent-text)"
                   : "var(--text-muted)",
           }}
         />
@@ -668,7 +668,7 @@ function ShocksView({
                 <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs font-semibold">
                   <span className="text-[var(--rose-text)]">{hurt.length} hurt</span>
                   <span className="text-dim">·</span>
-                  <span className="text-[var(--emerald-text)]">{helped.length} helped</span>
+                  <span className="text-[var(--accent-text)]">{helped.length} helped</span>
                 </p>
                 <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
                   {hurt.length > 0 && (
@@ -678,7 +678,7 @@ function ShocksView({
                   )}
                   {helped.length > 0 && (
                     <div
-                      style={{ width: `${100 - hurtRatio}%`, background: "var(--emerald-text)" }}
+                      style={{ width: `${100 - hurtRatio}%`, background: "var(--accent-text)" }}
                     />
                   )}
                 </div>
@@ -694,7 +694,7 @@ function ShocksView({
               {signedMoney(hurtTotal)}
             </span>{" "}
             across {hurt.length} hurt {hurt.length === 1 ? "holding" : "holdings"}, cushioned by{" "}
-            <span className="money font-semibold text-[var(--emerald-text)]">
+            <span className="money font-semibold text-[var(--accent-text)]">
               {signedMoney(helpedTotal)}
             </span>{" "}
             across {helped.length} helped {helped.length === 1 ? "holding" : "holdings"}.
@@ -708,7 +708,7 @@ function ShocksView({
           <ScenarioImpactList
             title="Helped holdings"
             items={helped}
-            tone="emerald"
+            tone="accent"
             onOpen={onOpen}
           />
         )}
@@ -725,12 +725,12 @@ function ScenarioImpactList({
 }: {
   title: string;
   items: ScenarioImpact[];
-  tone: "rose" | "emerald";
+  tone: "rose" | "accent";
   onOpen?: (ticker: string) => void;
 }) {
-  const badgeClass = tone === "rose" ? "tint-rose" : "tint-emerald";
+  const badgeClass = tone === "rose" ? "tint-rose" : "tint-accent";
   const amountClass =
-    tone === "rose" ? "text-[var(--rose-text)]" : "text-[var(--emerald-text)]";
+    tone === "rose" ? "text-[var(--rose-text)]" : "text-[var(--accent-text)]";
   const word = tone === "rose" ? "Hurt" : "Helped";
 
   return (

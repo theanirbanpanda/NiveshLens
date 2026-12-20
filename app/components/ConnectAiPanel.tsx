@@ -98,7 +98,15 @@ function Snippet({
   );
 }
 
-export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
+export function ConnectAiPanel({
+  label = "MCP Server",
+  locked = false,
+  onLockedClick,
+}: {
+  label?: string;
+  locked?: boolean;
+  onLockedClick?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [endpoint, setEndpoint] = useState("/api/mcp");
   const [copied, setCopied] = useState<string | null>(null);
@@ -215,9 +223,20 @@ export function ConnectAiPanel({ label = "MCP Server" }: { label?: string }) {
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          if (locked) {
+            onLockedClick?.();
+            return;
+          }
+          setOpen(true);
+        }}
         aria-haspopup="dialog"
-        aria-label="Open MCP server connection details"
+        aria-label={
+          locked
+            ? "Open MCP server connection details — load a portfolio first"
+            : "Open MCP server connection details"
+        }
+        title={locked ? "Load a portfolio first" : undefined}
         className="header-action whitespace-nowrap"
       >
         <svg

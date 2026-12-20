@@ -33,7 +33,7 @@ const METRICS: Array<{ id: Metric; label: string }> = [
 type SurveillanceRow = NonNullable<RiskReport["surveillance"]>["rows"][number];
 
 const TILE_TONE = {
-  emerald: "text-[var(--emerald-text)]",
+  accent: "text-[var(--accent-text)]",
   rose: "text-[var(--rose-text)]",
   amber: "text-[var(--amber-text)]",
   slate: "text-main",
@@ -166,7 +166,7 @@ export function OverviewTab({
       ? "rose"
       : diversification.verdict === "Balanced"
         ? "amber"
-        : "emerald";
+        : "accent";
 
   return (
     <div className="space-y-5">
@@ -175,11 +175,11 @@ export function OverviewTab({
           label="Value & P&L"
           metric={compactInr(risk.totals.currentValue)}
           detail={`${profitCount} in profit · ${lossCount} in loss`}
-          tint={risk.totals.pnl > 0 ? "emerald" : risk.totals.pnl < 0 ? "rose" : "slate"}
+          tint={risk.totals.pnl > 0 ? "accent" : risk.totals.pnl < 0 ? "rose" : "slate"}
         />
         <VerdictTile
           label="Portfolio health"
-          metric={health ? `${health.counts.red} red · ${health.counts.green} green` : "Reading filings…"}
+          metric={health ? `${health.counts.red} red · ${health.counts.green} positive` : "Reading filings…"}
           detail={
             health
               ? `${health.counts.watch} watchouts across ${health.coverage.indexedHoldings}/${health.coverage.equityHoldings} indexed holdings`
@@ -200,7 +200,7 @@ export function OverviewTab({
           label="Tax-loss window"
           metric={compactInr(taxSavings)}
           detail="Harvestable STCG saving before 31 Mar."
-          tint="emerald"
+          tint="accent"
           onClick={() => onNavigate("tax")}
         />
       </section>

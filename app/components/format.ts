@@ -27,10 +27,10 @@ export const pctFmt = (n: number) => `${n >= 0 ? "" : "−"}${Math.abs(n).toFixe
 export const signedMoney = (n: number, format: Intl.NumberFormat) =>
   `${n >= 0 ? "+" : "−"}${format.format(Math.abs(n))}`;
 
-export const tone = (n: number) => (n >= 0 ? "text-emerald-400" : "text-rose-400");
+export const tone = (n: number) => (n >= 0 ? "text-[var(--accent-text)]" : "text-rose-400");
 
 export const SECTOR_COLORS = [
-  "#2f9e83",
+  "#c2572b",
   "#2d8f9e",
   "#4f7fb8",
   "#7c7fb0",

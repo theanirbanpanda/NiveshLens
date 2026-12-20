@@ -23,8 +23,8 @@ const pctFree = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 });
 const intFmt = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
 const PROMOTER_PREVIEW = 6;
 
-const TONE_CLASS: Record<"emerald" | "rose" | "amber" | "neutral", string> = {
-  emerald: "tint-emerald",
+const TONE_CLASS: Record<"accent" | "rose" | "amber" | "neutral", string> = {
+  accent: "tint-accent",
   rose: "tint-rose",
   amber: "tint-amber",
   neutral: "tint-neutral",
@@ -46,10 +46,10 @@ function signedPct(value: number, digits: 1 | 2 = 2): string {
 
 function trendFor(changeBps: number | null): {
   label: string;
-  tone: "emerald" | "rose" | "neutral";
+  tone: "accent" | "rose" | "neutral";
 } {
   if (changeBps === null) return { label: "No 4Q trend", tone: "neutral" };
-  if (changeBps > 0) return { label: `+${intFmt.format(changeBps)} bps`, tone: "emerald" };
+  if (changeBps > 0) return { label: `+${intFmt.format(changeBps)} bps`, tone: "accent" };
   if (changeBps < 0) {
     return { label: `−${intFmt.format(Math.abs(changeBps))} bps`, tone: "rose" };
   }
@@ -58,12 +58,12 @@ function trendFor(changeBps: number | null): {
 
 function pledgeFor(pledgePct: number | null): {
   label: string;
-  tone: "emerald" | "rose";
+  tone: "accent" | "rose";
 } {
   if (pledgePct !== null && pledgePct > 0) {
     return { label: `${pctFree.format(pledgePct)}% pledged`, tone: "rose" };
   }
-  return { label: "No pledge", tone: "emerald" };
+  return { label: "No pledge", tone: "accent" };
 }
 
 function VerdictCard({
@@ -257,7 +257,7 @@ export function RisksTab({
               ? worstScenario.impactInr < 0
                 ? "var(--rose-text)"
                 : worstScenario.impactInr > 0
-                  ? "var(--emerald-text)"
+                  ? "var(--accent-text)"
                   : undefined
               : undefined
           }
@@ -536,7 +536,7 @@ export function RisksTab({
               {promoterRows.length > 0 && (
                 <span
                   className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                    pledgedCount > 0 ? "tint-rose" : "tint-emerald"
+                    pledgedCount > 0 ? "tint-rose" : "tint-accent"
                   }`}
                 >
                   {pledgedCount} {pledgedCount === 1 ? "Pledge" : "Pledges"}
@@ -588,7 +588,7 @@ export function RisksTab({
                               className="h-full rounded-full"
                               style={{
                                 width: `${Math.max(0, Math.min(100, promoter.latestPct))}%`,
-                                background: "var(--emerald-text)",
+                                background: "var(--accent-text)",
                               }}
                             />
                           </div>

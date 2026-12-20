@@ -173,7 +173,7 @@ export default function EvalsPage() {
           {obs && (
             <span
               className={`money shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold normal-case tracking-normal ${
-                obs.killCriteriaPassed ? "tint-emerald" : "tint-rose"
+                obs.killCriteriaPassed ? "tint-accent" : "tint-rose"
               }`}
             >
               {obs.killCriteriaPassed ? "Gate · all pass" : "Gate not passed"}
@@ -245,7 +245,7 @@ export default function EvalsPage() {
               label="Cases passed"
               value={`${obs.summary.passed}/${obs.summary.total}`}
               caption={`${obs.suite.factual} factual · ${obs.suite.abstention} abstention · ${obs.suite.adversarial} adversarial cases`}
-              tone={obs.summary.passed === obs.summary.total ? "emerald" : "amber"}
+              tone={obs.summary.passed === obs.summary.total ? "accent" : "amber"}
             />
             <StatCell
               label="Numeric faithfulness"
@@ -261,7 +261,7 @@ export default function EvalsPage() {
               tone={
                 obs.killCriteria.find((k) => k.id === "numeric_faithfulness")?.pass === false
                   ? "rose"
-                  : "emerald"
+                  : "accent"
               }
             />
             <StatCell
@@ -269,7 +269,7 @@ export default function EvalsPage() {
               value={`${obs.summary.abstentionPass}/${obs.summary.abstentionTotal}`}
               caption="Out-of-corpus questions correctly declined"
               tone={
-                obs.summary.abstentionPass === obs.summary.abstentionTotal ? "emerald" : "rose"
+                obs.summary.abstentionPass === obs.summary.abstentionTotal ? "accent" : "rose"
               }
             />
             <StatCell
@@ -320,7 +320,7 @@ function KillCriteria({ obs }: { obs: Observatory }) {
         </div>
         <span
           className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${
-            obs.killCriteriaPassed ? "tint-emerald" : "tint-rose"
+            obs.killCriteriaPassed ? "tint-accent" : "tint-rose"
           }`}
         >
           {obs.killCriteriaPassed ? "All pass" : "Gate not passed"}
@@ -731,7 +731,7 @@ function UnitEconomics({ obs }: { obs: Observatory }) {
         step={100}
         value={mau}
         onChange={(e) => setMau(Number(e.target.value))}
-        className="mt-1 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[var(--bg-subtle)] accent-[var(--emerald-strong)]"
+        className="mt-1 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[var(--bg-subtle)] accent-[var(--accent-strong)]"
       />
       <div className="money mt-1 flex justify-between text-[10px] text-dim">
         <span>100</span>

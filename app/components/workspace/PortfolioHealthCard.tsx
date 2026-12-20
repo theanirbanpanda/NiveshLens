@@ -6,13 +6,13 @@ import type { HealthBucket, HealthFlag, HealthResponse } from "@/lib/uiTypes";
 const TABS: Array<{ id: HealthBucket; label: string }> = [
   { id: "red", label: "Red flags" },
   { id: "watch", label: "Watchouts" },
-  { id: "green", label: "Green flags" },
+  { id: "green", label: "Positive flags" },
 ];
 
 const TONE: Record<HealthBucket, { dot: string; pill: string; label: string }> = {
   red: { dot: "bg-[var(--rose-text)]", pill: "tint-rose", label: "Red flags" },
   watch: { dot: "bg-[var(--amber-text)]", pill: "tint-amber", label: "Watchouts" },
-  green: { dot: "bg-[var(--emerald-text)]", pill: "tint-emerald", label: "Green flags" },
+  green: { dot: "bg-[var(--accent-text)]", pill: "tint-accent", label: "Positive flags" },
 };
 
 function HealthRow({ flag, onOpen }: { flag: HealthFlag; onOpen: (ticker: string) => void }) {
@@ -51,7 +51,7 @@ function HealthRow({ flag, onOpen }: { flag: HealthFlag; onOpen: (ticker: string
           <button
             type="button"
             onClick={() => onOpen(flag.ticker)}
-            className="font-medium text-[var(--emerald-text)] underline-offset-2 hover:underline"
+            className="font-medium text-[var(--accent-text)] underline-offset-2 hover:underline"
           >
             Open {flag.ticker} brief →
           </button>
@@ -118,7 +118,7 @@ export function PortfolioHealthCard({
             <button
               type="button"
               onClick={onRetry}
-              className="rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--emerald-text)] transition hover:bg-[var(--bg-hover)]"
+              className="rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--accent-text)] transition hover:bg-[var(--bg-hover)]"
             >
               Retry
             </button>
@@ -139,7 +139,7 @@ export function PortfolioHealthCard({
         <div className="min-w-0">
           <h2 className="text-sm font-semibold tracking-tight text-main">Portfolio health</h2>
           <p className="mt-0.5 text-[11px] leading-relaxed text-sub">
-            {counts.red} red · {counts.watch} watchouts · {counts.green} green across{" "}
+            {counts.red} red · {counts.watch} watchouts · {counts.green} positive across{" "}
             {health.coverage.equityHoldings} equity holdings
           </p>
         </div>

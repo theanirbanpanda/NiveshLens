@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { WorkspaceTab } from "@/lib/uiTypes";
 import { ConnectAiPanel } from "./ConnectAiPanel";
-import { PortfolioPresenceGate, usePortfolioPresence } from "./PortfolioPresence";
+import { usePortfolioPresence } from "./PortfolioPresence";
 import { SaveReportButton } from "../save-report-button";
 import { ThemeToggle } from "./ThemeToggle";
+import { UploadFirstPrompt, type UploadFirstKind } from "./UploadFirstPrompt";
 import { useWorkspaceState } from "./WorkspaceState";
 
 const NAV: Array<{ id: WorkspaceTab; label: string; path: string }> = [
@@ -41,7 +42,7 @@ const NAV: Array<{ id: WorkspaceTab; label: string; path: string }> = [
 function BrandMark() {
   return (
     <svg className="h-7 w-7 shrink-0" viewBox="0 0 32 32" fill="none" aria-hidden>
-      <rect width="32" height="32" rx="9" fill="#059669" />
+      <rect width="32" height="32" rx="9" fill="var(--accent-strong)" />
       <path
         d="M9.5 21.5V10.5L17.5 21.5V10.5"
         stroke="#FFFFFF"
@@ -49,7 +50,7 @@ function BrandMark() {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="22.5" cy="11.5" r="2.2" fill="#A7F3D0" />
+      <circle cx="22.5" cy="11.5" r="2.2" fill="#FFE2D4" />
     </svg>
   );
 }
@@ -60,7 +61,7 @@ function BrandLink({ onHome }: { onHome: (event: React.MouseEvent<HTMLAnchorElem
       href="/"
       onClick={onHome}
       aria-label="NiveshLens — go to landing page"
-      className="flex items-center gap-2.5 text-left"
+      className="flex min-w-0 items-center gap-2 text-left sm:gap-2.5"
     >
       <BrandMark />
       <span className="text-[15px] font-semibold tracking-tight text-main">NiveshLens</span>
@@ -82,13 +83,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { data, setData, tab, setTab, setNewlyIndexed, setScan } = useWorkspaceState();
   const { hasPortfolio } = usePortfolioPresence();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [uploadPrompt, setUploadPrompt] = useState<UploadFirstKind | null>(null);
 
   const onEvals = pathname?.startsWith("/evals") ?? false;
   const showSidebar = Boolean(data);
 
   useEffect(() => {
     setMenuOpen(false);
+    setUploadPrompt(null);
   }, [pathname, showSidebar]);
+
+  useEffect(() => {
+    if (hasPortfolio) setUploadPrompt(null);
+  }, [hasPortfolio]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -102,6 +109,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   function openUpload() {
     window.dispatchEvent(new Event("nivesh:upload"));
   }
+
+  const closeUploadPrompt = useCallback(() => setUploadPrompt(null), []);
+  const uploadFromPrompt = useCallback(() => {
+    setUploadPrompt(null);
+    window.dispatchEvent(new Event("nivesh:upload"));
+  }, []);
+  const sampleFromPrompt = useCallback(() => {
+    setUploadPrompt(null);
+    window.dispatchEvent(new Event("nivesh:sample"));
+  }, []);
 
   // The brand mark always returns to the empty landing page, from any route
   // and even when a workspace portfolio is still in memory. The page listener
@@ -212,8 +229,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main column */}
       <div className={`flex min-h-screen flex-col ${showSidebar ? "lg:pl-[220px]" : ""}`}>
-        <header className="app-header no-print sticky top-0 z-30 flex h-16 items-center justify-between gap-3 px-4 sm:px-8">
-          <div className="flex min-w-0 items-center gap-2.5">
+        <header className="app-header no-print sticky top-0 z-30 flex h-16 items-center justify-between gap-2 px-4 sm:gap-3 sm:px-8">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             {showSidebar ? (
               <>
                 <button
@@ -232,12 +249,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     if (onEvals) router.push("/");
                     else openUpload();
                   }}
-                  className="group flex min-w-0 items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs shadow-[var(--shadow-card)] transition hover:border-[var(--border-focus)]"
+                  className="group flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-card)] transition hover:border-[var(--border-focus)] max-[359px]:gap-1 max-[359px]:px-2 max-[359px]:text-[11px] sm:gap-2 sm:px-3"
                   title={onEvals ? "Back to the active workspace" : "Active portfolio — upload or switch file"}
                 >
                   <span
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      data ? "bg-emerald-500" : "bg-[var(--border-focus)]"
+                      data ? "bg-[var(--accent-text)]" : "bg-[var(--border-focus)]"
                     }`}
                     aria-hidden
                   />
@@ -246,7 +263,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <span className="hidden sm:inline">{identity}</span>
                   </span>
                   <svg
-                    className="h-3 w-3 shrink-0 text-dim transition group-hover:text-main"
+                    className="hidden h-3 w-3 shrink-0 text-dim transition group-hover:text-main min-[380px]:block"
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="1.8"
@@ -279,20 +296,39 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <>
                 <Link
                   href="/evals"
+                  onClick={(event) => {
+                    if (!hasPortfolio) {
+                      event.preventDefault();
+                      setUploadPrompt("evals");
+                    }
+                  }}
                   className="header-action inline-flex"
-                  aria-label="Eval and Trust Proof"
-                  title="Eval and Trust Proof"
+                  aria-label={
+                    hasPortfolio
+                      ? "Eval and Trust Proof"
+                      : "Eval and Trust Proof — load a portfolio first"
+                  }
+                  aria-haspopup={hasPortfolio ? undefined : "dialog"}
+                  title={
+                    hasPortfolio
+                      ? "Eval and Trust Proof"
+                      : "Eval and Trust Proof — load a portfolio first"
+                  }
                 >
                   <span className="hidden sm:inline">Eval &amp; Trust</span>
                   <span className="sm:hidden">Eval</span>
                 </Link>
                 <span className="hidden md:inline-flex">
-                  <ConnectAiPanel label="MCP" />
+                  <ConnectAiPanel
+                    label="MCP"
+                    locked={!hasPortfolio}
+                    onLockedClick={() => setUploadPrompt("mcp")}
+                  />
                 </span>
                 <button
                   type="button"
                   onClick={openUpload}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium sm:px-3.5"
                 >
                   <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
@@ -319,14 +355,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               NiveshLens is a research and education tool. It is not a SEBI-registered investment adviser and
               does not provide buy, sell or hold recommendations, target prices or return projections.
             </p>
-            <div className="pt-2 sm:hidden">
-              <PortfolioPresenceGate>
-                <ConnectAiPanel label="MCP Server" />
-              </PortfolioPresenceGate>
-            </div>
+            {(!onEvals || hasPortfolio) && (
+              <div className="pt-2 sm:hidden">
+                <ConnectAiPanel
+                  label="MCP Server"
+                  locked={!hasPortfolio}
+                  onLockedClick={() => setUploadPrompt("mcp")}
+                />
+              </div>
+            )}
           </div>
         </footer>
       </div>
+
+      {uploadPrompt && (
+        <UploadFirstPrompt
+          kind={uploadPrompt}
+          onClose={closeUploadPrompt}
+          onUpload={uploadFromPrompt}
+          onSample={sampleFromPrompt}
+        />
+      )}
     </div>
   );
 }

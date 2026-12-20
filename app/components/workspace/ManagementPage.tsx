@@ -191,7 +191,7 @@ export function ManagementPage({
               : `The auditor has tested ${totals.audited} of them; nothing has been marked delivered yet.`
       }`
     : health
-      ? `${health.counts.red} red flags, ${health.counts.watch} watchouts and ${health.counts.green} green flags across ${health.coverage.equityHoldings} equity holdings. The promise ledger is still loading.`
+      ? `${health.counts.red} red flags, ${health.counts.watch} watchouts and ${health.counts.green} positive flags across ${health.coverage.equityHoldings} equity holdings. The promise ledger is still loading.`
       : "Reading the promise ledger and earnings flags for your holdings.";
 
   const missedDisplay = totals ? totals.missed + totals.quietlyDropped : 0;
@@ -287,7 +287,7 @@ export function ManagementPage({
                   attentionTotal > 0
                     ? "editorial-accent"
                     : delivered > 0
-                      ? "text-[var(--emerald-text)]"
+                      ? "text-[var(--accent-text)]"
                       : "text-sub"
                 }`}
               >
@@ -345,7 +345,7 @@ export function ManagementPage({
               )}
               {delivered > 0 && (
                 <span
-                  className="h-full bg-[var(--emerald-strong)]"
+                  className="h-full bg-[var(--accent-strong)]"
                   style={{ width: `${share(delivered)}%` }}
                 />
               )}
@@ -424,7 +424,7 @@ export function ManagementPage({
           label="Delivered"
           value={totals ? String(delivered) : "—"}
           caption={deliveredCaption}
-          tone={delivered > 0 ? "emerald" : "main"}
+          tone={delivered > 0 ? "accent" : "main"}
         />
       </StatStrip>
 

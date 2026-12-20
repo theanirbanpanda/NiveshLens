@@ -177,7 +177,7 @@ export default function HomePage() {
    * SAMPLE-KITE before it was committed. It goes through the exact same
    * /api/analyze-portfolio pipeline as an upload, tagged source=sample.
    */
-  async function loadSample() {
+  const loadSample = useCallback(async () => {
     setBusy(true);
     setError(null);
     setErrorKind("generic");
@@ -205,7 +205,7 @@ export default function HomePage() {
       setError(err instanceof Error ? err.message : "The bundled sample file could not be loaded.");
       setErrorKind("generic");
     }
-  }
+  }, [analyze]);
 
   async function loadPortfolioFlags(payload: AnalyzeResponse) {
     setFlagsLoading(true);
@@ -267,6 +267,16 @@ export default function HomePage() {
     window.addEventListener("nivesh:upload", handler);
     return () => window.removeEventListener("nivesh:upload", handler);
   }, []);
+
+  // The upload-first prompt on the landing page routes its sample CTA here so
+  // sample loading still goes through the same analyze pipeline as uploads.
+  useEffect(() => {
+    const handler = () => {
+      if (!data) void loadSample();
+    };
+    window.addEventListener("nivesh:sample", handler);
+    return () => window.removeEventListener("nivesh:sample", handler);
+  }, [data, loadSample]);
 
   const scanTicker = useCallback(async (symbol: string) => {
     if (scanningRef.current.has(symbol)) return;
@@ -528,7 +538,7 @@ export default function HomePage() {
               }}
               className={`no-print rounded-2xl border border-dashed px-5 py-8 text-center transition ${
                 dragging
-                  ? "border-[var(--emerald-text)] bg-[var(--emerald-bg)]"
+                  ? "border-[var(--accent-text)] bg-[var(--accent-bg)]"
                   : "border-[var(--border-focus)] bg-[var(--bg-surface)]"
               }`}
             >

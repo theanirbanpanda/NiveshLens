@@ -20,14 +20,14 @@
   --border-focus: rgba(255, 255, 255, 0.16);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-float: 0 16px 40px rgba(0, 0, 0, 0.5);
-  --emerald-text: #34d399;
-  --emerald-bg: rgba(16, 185, 129, 0.12);
-  --emerald-strong: #10b981;
+  --accent-text: #e58a6d;
+  --accent-bg: rgba(229, 138, 109, 0.13);
+  --accent-strong: #b84e24;
   --rose-text: #fb7185;
   --rose-bg: rgba(244, 63, 94, 0.12);
   --amber-text: #fbbf24;
   --amber-bg: rgba(245, 158, 11, 0.12);
-  --emerald-edge: rgba(16, 185, 129, 0.3);
+  --accent-edge: rgba(229, 138, 109, 0.34);
   --rose-edge: rgba(244, 63, 94, 0.3);
   --amber-edge: rgba(245, 158, 11, 0.3);
   --slate-pill-bg: rgba(255, 255, 255, 0.07);
@@ -50,14 +50,14 @@
   --border-focus: #d0d5dd;
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-float: 0 12px 32px rgba(16, 24, 40, 0.08);
-  --emerald-text: #059669;
-  --emerald-bg: #ecfdf5;
-  --emerald-strong: #059669;
+  --accent-text: #ac4c25;
+  --accent-bg: #fdf0e8;
+  --accent-strong: #b4532a;
   --rose-text: #be123c;
   --rose-bg: #fff1f2;
   --amber-text: #b45309;
   --amber-bg: #fffbeb;
-  --emerald-edge: #a7f3d0;
+  --accent-edge: #f0c4ad;
   --rose-edge: #fecdd3;
   --amber-edge: #fde68a;
   --slate-pill-bg: #f2f4f7;
@@ -108,7 +108,7 @@ html {
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--emerald-strong) 24%, transparent);
+  background: color-mix(in srgb, var(--accent-strong) 26%, transparent);
   color: var(--text-primary);
 }
 
@@ -137,10 +137,7 @@ details > summary::-webkit-details-marker {
   letter-spacing: -0.025em;
 }
 .editorial-accent {
-  color: #e58a6d;
-}
-[data-theme="light"] .editorial-accent {
-  color: #b4532a;
+  color: var(--accent-text);
 }
 
 /* ------------------------------------------------------------- app chrome */
@@ -178,9 +175,9 @@ details > summary::-webkit-details-marker {
 .text-dim {
   color: var(--text-muted);
 }
-.tint-emerald {
-  background: var(--emerald-bg);
-  color: var(--emerald-text);
+.tint-accent {
+  background: var(--accent-bg);
+  color: var(--accent-text);
 }
 .tint-rose {
   background: var(--rose-bg);
@@ -251,12 +248,12 @@ details > summary::-webkit-details-marker {
 }
 
 .btn-primary {
-  background: var(--emerald-strong);
+  background: var(--accent-strong);
   color: #ffffff;
   transition: filter 0.15s ease, opacity 0.15s ease;
 }
 .btn-primary:hover {
-  filter: brightness(0.92);
+  filter: brightness(0.93);
 }
 .btn-ghost {
   color: var(--text-secondary);
@@ -271,7 +268,7 @@ details > summary::-webkit-details-marker {
   align-items: center;
   gap: 0.375rem;
   border-radius: 0.75rem;
-  padding: 0.45rem 0.7rem;
+  padding: 0.45rem 0.6rem;
   font-size: 0.75rem;
   font-weight: 500;
   color: var(--text-secondary);
@@ -396,11 +393,6 @@ details > summary::-webkit-details-marker {
 [data-theme="light"] .hover\:bg-white\/15:hover {
   background-color: var(--bg-subtle);
 }
-[data-theme="light"] .text-emerald-300,
-[data-theme="light"] .text-emerald-400,
-[data-theme="light"] .text-emerald-300\/80 {
-  color: var(--emerald-text);
-}
 [data-theme="light"] .text-rose-200,
 [data-theme="light"] .text-rose-300,
 [data-theme="light"] .text-rose-400,
@@ -420,12 +412,6 @@ details > summary::-webkit-details-marker {
 }
 [data-theme="light"] .text-sky-300 {
   color: #1d4ed8;
-}
-[data-theme="light"] .bg-emerald-400\/10,
-[data-theme="light"] .bg-emerald-400\/\[0\.04\],
-[data-theme="light"] .bg-emerald-400\/\[0\.06\],
-[data-theme="light"] .bg-emerald-400\/\[0\.07\] {
-  background-color: var(--emerald-bg);
 }
 [data-theme="light"] .bg-rose-400\/10,
 [data-theme="light"] .bg-rose-400\/20,
@@ -454,11 +440,6 @@ details > summary::-webkit-details-marker {
 [data-theme="light"] .border-rose-400\/30 {
   border-color: #fecdd3;
 }
-[data-theme="light"] .border-emerald-400\/20,
-[data-theme="light"] .border-emerald-400\/25,
-[data-theme="light"] .border-emerald-400\/30 {
-  border-color: #a7f3d0;
-}
 [data-theme="light"] .bg-black\/30,
 [data-theme="light"] .bg-black\/40 {
   background-color: var(--bg-subtle);
@@ -470,7 +451,7 @@ details > summary::-webkit-details-marker {
 
 /* ---------------------------------------------------- ticker monograms */
 /* Deterministic pastel squircles, one pair per tint index. */
-.avatar-tint-0 { background: #ecfdf5; color: #047857; }
+.avatar-tint-0 { background: #fdf0e8; color: #ac4c25; }
 .avatar-tint-1 { background: #eff6ff; color: #1d4ed8; }
 .avatar-tint-2 { background: #fffbeb; color: #b45309; }
 .avatar-tint-3 { background: #fdf2f8; color: #be185d; }
@@ -479,7 +460,7 @@ details > summary::-webkit-details-marker {
 .avatar-tint-6 { background: #fff1f2; color: #be123c; }
 .avatar-tint-7 { background: #f2f4f7; color: #344054; }
 
-[data-theme="dark"] .avatar-tint-0 { background: rgba(16, 185, 129, 0.15); color: #34d399; }
+[data-theme="dark"] .avatar-tint-0 { background: rgba(229, 138, 109, 0.18); color: #f0a07b; }
 [data-theme="dark"] .avatar-tint-1 { background: rgba(59, 130, 246, 0.16); color: #93c5fd; }
 [data-theme="dark"] .avatar-tint-2 { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
 [data-theme="dark"] .avatar-tint-3 { background: rgba(236, 72, 153, 0.16); color: #f9a8d4; }

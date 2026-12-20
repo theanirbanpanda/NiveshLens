@@ -27,10 +27,10 @@ const BUCKETS: Array<{
   },
   {
     id: "green",
-    label: "Green flags",
+    label: "Positive flags",
     hint: "What the quarter actually got right",
-    dot: "bg-[var(--emerald-text)]",
-    text: "text-[var(--emerald-text)]",
+    dot: "bg-[var(--accent-text)]",
+    text: "text-[var(--accent-text)]",
   },
 ];
 
@@ -69,7 +69,7 @@ function HealthFlagRow({ flag, onOpen }: { flag: HealthFlag; onOpen: (ticker: st
           <button
             type="button"
             onClick={() => onOpen(flag.ticker)}
-            className="font-medium text-[var(--emerald-text)] underline-offset-2 hover:underline"
+            className="font-medium text-[var(--accent-text)] underline-offset-2 hover:underline"
           >
             Open {flag.ticker} brief →
           </button>
@@ -125,7 +125,7 @@ export function ManagementHealthChecks({
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--emerald-text)] transition hover:bg-[var(--bg-hover)]"
+            className="rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--accent-text)] transition hover:bg-[var(--bg-hover)]"
           >
             Retry
           </button>
@@ -149,7 +149,7 @@ export function ManagementHealthChecks({
           <Eyebrow>Health checks</Eyebrow>
           <h2 className="mt-1 text-base font-semibold tracking-tight text-main">What the filings flag</h2>
           <p className="mt-1 text-[11px] leading-relaxed text-sub">
-            {counts.red} red · {counts.watch} watchouts · {counts.green} green across{" "}
+            {counts.red} red · {counts.watch} watchouts · {counts.green} positive across{" "}
             {health.coverage.equityHoldings} equity {pluralize(health.coverage.equityHoldings, "holding")}
           </p>
         </div>

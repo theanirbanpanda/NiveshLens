@@ -17,7 +17,7 @@ import {
 const ATTENTION: AuditStatus[] = ["missed", "timeline_slipped", "revised_down", "quietly_dropped"];
 
 const STATUS_TONE: Record<AuditStatus, string> = {
-  delivered: "tint-emerald",
+  delivered: "tint-accent",
   missed: "tint-rose",
   timeline_slipped: "tint-amber",
   revised_down: "tint-amber",
@@ -324,7 +324,7 @@ export function PromiseDeliveryLedger({
                     </span>
                     <span className="flex shrink-0 items-center gap-2">
                       <span className="hidden text-right text-[9.5px] leading-tight text-dim sm:block">
-                        {delivered > 0 && <span className="block text-[var(--emerald-text)]">{delivered} delivered</span>}
+                        {delivered > 0 && <span className="block text-[var(--accent-text)]">{delivered} delivered</span>}
                         {pending > 0 && <span className="block">{pending} tracking</span>}
                       </span>
                       <Chevron className={open ? "rotate-90" : ""} />

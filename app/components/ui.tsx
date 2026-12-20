@@ -20,13 +20,12 @@ export function MiniStat({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function MiniBar({ value, max, tone: barTone = "sky" }: { value: number; max: number; tone?: "emerald" | "rose" | "amber" | "sky" }) {
+export function MiniBar({ value, max, tone: barTone = "accent" }: { value: number; max: number; tone?: "accent" | "rose" | "amber" }) {
   const pct = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0;
   const colors = {
-    emerald: "bg-emerald-400",
+    accent: "bg-[var(--accent-text)]",
     rose: "bg-rose-400",
     amber: "bg-amber-400",
-    sky: "bg-sky-400",
   };
   return (
     <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">

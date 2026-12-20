@@ -43,7 +43,7 @@ export function KpiStrip({
               {money.format(risk.totals.currentValue)}
             </span>
             <span
-              className={`money rounded-full px-2.5 py-1 text-xs font-medium ${positive ? "tint-emerald" : "tint-rose"}`}
+              className={`money rounded-full px-2.5 py-1 text-xs font-medium ${positive ? "tint-accent" : "tint-rose"}`}
             >
               {signedMoney(risk.totals.pnl, money)} ({pctFmt(risk.totals.pnlPct)})
             </span>
@@ -78,7 +78,7 @@ export function KpiStrip({
 
           <div className="min-w-0">
             <p className="text-[10px] font-medium uppercase tracking-wide text-dim">Tax window</p>
-            <p className="money mt-1 truncate text-base font-semibold text-[var(--emerald-text)] sm:text-lg">
+            <p className="money mt-1 truncate text-base font-semibold text-[var(--accent-text)] sm:text-lg">
               {money.format(tax.netTaxSavingsInr)}
             </p>
             <p className="mt-0.5 text-[11px] leading-relaxed text-dim">
