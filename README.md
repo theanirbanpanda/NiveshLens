@@ -9,7 +9,7 @@ AI portfolio risk checkup and citation-backed earnings radar for Indian retail i
 1. **Portfolio checkup** — upload a holdings export from Zerodha, Groww, Dhan, INDmoney, Upstox, Angel One or any other broker (`.xlsx`, `.xls`, `.ods`, `.csv`), or load the anonymised sample. The file is read into one canonical in-memory template; nothing is stored and a reload/exit clears it. All rupee figures are deterministic arithmetic on the parsed quantities and prices.
 2. **Concentration and stress** — sector weights, HHI band, single-stock/sector flags, and a 15% sector-drop stress test.
 3. **Earnings radar** — for tickers whose NSE earnings-call transcript is indexed, two agents (Growth and Risk) run in parallel over page-bounded chunks in Supabase pgvector. Every displayed bullet carries a verbatim quote and the page it came from.
-4. **Grounded Ask Box** — per-stock factual questions. An answer without a verified quote is withheld.
+4. **Grounded Ask Box** — per-stock factual questions and free-form portfolio questions. Portfolio arithmetic (total value, invested amount, P&L, top holdings, sector/stock exposure, ETFs, concentration) answers deterministically from the uploaded holdings; per-stock filing answers without a verified quote are withheld.
 5. **Contagion X-ray** — zero-LLM true-economic exposure, five macro shocks, and deterministic ETF bypass (gold/silver → bullion, index ETFs → Nifty beta).
 6. **IPO accountability** — SEBI Reg-32 Annex A utilisation reconciled to ±0.5%, plus exchange-notice lock-in tranches and ADV-based overhang.
 7. **Promise vs delivery** — hard commitments and soft aspirations kept separate; a promise is never marked missed without a later filing.

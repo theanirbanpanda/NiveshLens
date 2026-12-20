@@ -64,7 +64,7 @@ interface Evidence extends PortfolioCitation {
 }
 
 const inr = (n: number) =>
-  `₹${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(Math.round(n))}`;
+  `${n < 0 ? "−" : ""}₹${new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(Math.abs(Math.round(n)))}`;
 
 function contentTerms(text: string): string[] {
   const stop = new Set(
@@ -195,7 +195,191 @@ function buildFacts(
   return { facts, total, equity, weightedPe, coverage };
 }
 
-function deterministicAnswer(
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5,
+  six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+};
+
+function requestedTopN(q: string, fallback = 5): number {
+  const m = q.match(/\b(?:top|first|largest|biggest|best|worst)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/);
+  if (!m) return fallback;
+  const n = /^\d+$/.test(m[1]) ? Number(m[1]) : NUMBER_WORDS[m[1]];
+  return Math.max(1, Math.min(10, n ?? fallback));
+}
+
+/** Cost basis for a holding, using broker-reported invested value first. */
+function holdingCost(h: PortfolioHolding): number | null {
+  if (typeof h.investedValue === "number" && Number.isFinite(h.investedValue)) return h.investedValue;
+  if (typeof h.pnl === "number" && Number.isFinite(h.pnl)) return h.currentValue - h.pnl;
+  return null;
+}
+
+function holdingPnl(h: PortfolioHolding): number | null {
+  if (typeof h.pnl === "number" && Number.isFinite(h.pnl)) return h.pnl;
+  const cost = holdingCost(h);
+  return cost === null ? null : h.currentValue - cost;
+}
+
+function holdingPnlPct(h: PortfolioHolding): number | null {
+  const pnl = holdingPnl(h);
+  const cost = holdingCost(h);
+  return pnl === null || cost === null || cost <= 0 ? null : (pnl / cost) * 100;
+}
+
+function costTotals(holdings: PortfolioHolding[]): { invested: number; pnl: number; pnlPct: number; covered: number } | null {
+  const known = holdings
+    .map((h) => ({ h, cost: holdingCost(h), pnl: holdingPnl(h) }))
+    .filter((x): x is { h: PortfolioHolding; cost: number; pnl: number } => x.cost !== null && x.pnl !== null);
+  if (known.length === 0) return null;
+  const invested = known.reduce((sum, x) => sum + x.cost, 0);
+  const pnl = known.reduce((sum, x) => sum + x.pnl, 0);
+  return { invested, pnl, pnlPct: invested > 0 ? (pnl / invested) * 100 : 0, covered: known.length };
+}
+
+function sectorValues(holdings: PortfolioHolding[]): Array<[string, number]> {
+  const sectors = new Map<string, number>();
+  for (const h of holdings.filter((x) => !x.isEtf)) {
+    const key = h.sector || "Unclassified";
+    sectors.set(key, (sectors.get(key) ?? 0) + h.currentValue);
+  }
+  return [...sectors.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+/** Finds a holding named in a free-form question (ticker or company-name prefix). */
+function findHoldingInQuestion(q: string, holdings: PortfolioHolding[]): PortfolioHolding | null {
+  const spaced = q.replace(/[^a-z0-9&]+/g, " ").trim();
+  const words = new Set(spaced.split(/\s+/).filter(Boolean));
+  const compact = q.replace(/[^a-z0-9]+/g, "");
+  let best: { holding: PortfolioHolding; length: number } | null = null;
+  for (const h of holdings) {
+    const sym = h.symbol.toLowerCase().replace(/[^a-z0-9&]+/g, "");
+    if (!sym) continue;
+    const token = words.has(sym) || spaced.includes(` ${sym} `);
+    const prefix = sym.length >= 4 && compact.includes(sym);
+    if (!token && !prefix) continue;
+    if (!best || sym.length > best.length) best = { holding: h, length: sym.length };
+  }
+  return best?.holding ?? null;
+}
+
+const SECTOR_SYNONYMS: Record<string, string[]> = {
+  "SOFTWARE SERVICES": ["software", "information technology", "it services", "tech"],
+  "FINANCIAL SERVICES": ["financial services", "finance", "banking", "banks", "nbfc"],
+  "AUTOMOBILE": ["automobile", "auto sector", "cars", "passenger vehicles"],
+  "AUTO ANCILLARY": ["auto ancillary", "auto parts", "ancillary"],
+  "FMCG": ["fmcg", "consumer staples"],
+  "PHARMACEUTICALS": ["pharma", "pharmaceutical", "healthcare", "drugs"],
+  "PHARMA": ["pharma", "pharmaceutical", "healthcare", "drugs"],
+  "ENERGY": ["energy", "oil and gas", "petroleum"],
+  "METALS": ["metals", "steel", "aluminium"],
+  "CEMENT": ["cement"],
+  "TELECOM": ["telecom", "telecommunications"],
+  "RETAIL": ["retail"],
+  "ENGINEERING & CAPITAL GOODS": ["engineering", "capital goods", "industrials"],
+  "BUILDING MATERIALS": ["building materials", "building material"],
+  "CHEMICALS": ["chemicals", "chemical"],
+  "POWER": ["power", "utilities"],
+  "REALTY": ["realty", "real estate"],
+  "INFRASTRUCTURE": ["infrastructure", "infra"],
+  "CONSUMER DURABLES": ["consumer durables", "durables"],
+  "HOTELS": ["hotels", "hospitality"],
+  "AVIATION": ["aviation", "airlines"],
+  "TEXTILES": ["textiles", "textile"],
+  "SUGAR": ["sugar"],
+  "PAPER": ["paper"],
+  "MEDIA": ["media", "entertainment"],
+};
+
+/** Finds the sector the user named, preferring full names over single words. */
+function findSectorInQuestion(q: string, holdings: PortfolioHolding[]): string | null {
+  const sectors = [...new Set(holdings.filter((h) => !h.isEtf).map((h) => h.sector || "Unclassified"))];
+  let best: { sector: string; score: number } | null = null;
+  for (const sector of sectors) {
+    const normalized = normalize(sector).replace(/&/g, " and ");
+    // "IT" is a two-letter word that also appears as a pronoun; only treat it
+    // as the software/IT sector in a sector context.
+    if (
+      sector.toUpperCase() === "SOFTWARE SERVICES" &&
+      /\b(?:it|tech|software)\s+(?:sector|exposure|stocks?|holdings?|services?)\b|\b(?:in|to|on)\s+it\b/.test(q)
+    ) {
+      return sector;
+    }
+    const candidates = [normalized, ...(SECTOR_SYNONYMS[sector.toUpperCase()] ?? [])];
+    for (const candidate of candidates) {
+      const phrase = normalize(candidate);
+      if (!phrase) continue;
+      const score = phrase.includes(" ") ? 100 : phrase.length >= 4 ? 20 : 5;
+      if (q.includes(phrase) && (!best || score > best.score)) best = { sector, score };
+    }
+    const words = normalized.split(/\s+/).filter((w) => w.length >= 5);
+    for (const word of words) {
+      if (q.includes(word) && (!best || 10 > best.score)) best = { sector, score: 10 };
+    }
+  }
+  return best?.sector ?? null;
+}
+
+function signedMoney(n: number): string {
+  return n < 0 ? `loss of ${inr(Math.abs(n))}` : `gain of ${inr(n)}`;
+}
+
+/** Extracts a named stock/sector target from "exposure to X" style questions. */
+function questionTargetName(q: string): string | null {
+  const m = q.match(
+    /\b(?:exposure to|position in|holding in|invested in|how much (?:do i have|have i got|is) in|what (?:percent|percentage) (?:is|of my portfolio is)|weight of)\s+([a-z0-9&.\- ]{2,40})/,
+  );
+  if (!m) return null;
+  const target = m[1]
+    .replace(/[?.!].*$/, "")
+    .replace(/\b(in|of|my|portfolio|holdings?|stock|share|shares|company|the)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^\W+|\W+$/g, "")
+    .trim();
+  if (!target || ["etf", "etfs", "portfolio", "market", "stocks"].includes(target)) return null;
+  return target.toUpperCase();
+}
+
+function topHoldingsText(sorted: PortfolioHolding[], total: number, n: number): string {
+  return sorted
+    .slice(0, n)
+    .map((h, i) => `${i + 1}. ${h.symbol} ${inr(h.currentValue)} (${pct((h.currentValue / (total || 1)) * 100)}%)`)
+    .join("; ");
+}
+
+function snapshotAnswer(
+  question: string,
+  holdings: PortfolioHolding[],
+  total: number,
+  equity: number,
+  sorted: PortfolioHolding[],
+  costs: ReturnType<typeof costTotals>,
+): PortfolioAnswer {
+  const equityCount = holdings.filter((h) => !h.isEtf).length;
+  const etfCount = holdings.length - equityCount;
+  const sectors = sectorValues(holdings);
+  const hhi = holdings.reduce((s, h) => s + Math.pow(h.currentValue / (total || 1), 2), 0);
+  const top2 = sorted.slice(0, 2).reduce((s, h) => s + h.currentValue, 0);
+  const costLine = costs
+    ? `You have invested ${inr(costs.invested)} and the current value is ${inr(total)}, an unrealised ${signedMoney(costs.pnl)} (${pct(costs.pnlPct)}% on cost).`
+    : `Current portfolio value is ${inr(total)}.`;
+  return {
+    status: "answered",
+    question,
+    basis: "deterministic",
+    answer:
+      `${costLine} The portfolio has ${holdings.length} position${holdings.length === 1 ? "" : "s"} ` +
+      `(${equityCount} equity, ${etfCount} ETF${etfCount === 1 ? "" : "s"}); equity value is ${inr(equity)}. ` +
+      `Top holdings: ${topHoldingsText(sorted, total, 3) || "none"}. ` +
+      (sectors[0]
+        ? `Largest sector is ${sectors[0][0]} at ${pct((sectors[0][1] / (equity || 1)) * 100)}% of equity. `
+        : "") +
+      `Top two holdings are ${pct((top2 / (total || 1)) * 100)}% of portfolio value (HHI ${hhi.toFixed(3)}). ` +
+      `[Portfolio · deterministic]`,
+    citations: [],
+  };
+}
+
+export function deterministicAnswer(
   question: string,
   holdings: PortfolioHolding[],
   intel: Map<string, IntelSummary>,
@@ -206,47 +390,208 @@ function deterministicAnswer(
   const total = holdings.reduce((s, h) => s + h.currentValue, 0);
   const equity = holdings.filter((h) => !h.isEtf).reduce((s, h) => s + h.currentValue, 0);
   const sorted = [...holdings].sort((a, b) => b.currentValue - a.currentValue);
+  const costs = costTotals(holdings);
+  const withPnl = holdings
+    .map((h) => ({ h, pnl: holdingPnl(h), pnlPct: holdingPnlPct(h) }))
+    .filter((x): x is { h: PortfolioHolding; pnl: number; pnlPct: number | null } => x.pnl !== null);
+  const byAbs = [...withPnl].sort((a, b) => b.pnl - a.pnl);
+  const byPct = [...withPnl].filter((x) => x.pnlPct !== null).sort((a, b) => (b.pnlPct ?? 0) - (a.pnlPct ?? 0));
 
-  if (/\b(largest|biggest|top|highest)\b.*\b(holding|stock|position)\b|\b(holding|stock|position)\b.*\b(largest|biggest|top|highest)\b/.test(q)) {
-    const top = sorted[0];
-    if (!top) return null;
-    const second = sorted[1];
+  // Filing questions belong to the retrieval/model path, not portfolio arithmetic.
+  const filingIntent =
+    /\b(management|transcript|earnings call|conference call|filings?|annual report|red herring|prospectus|guidance|guided)\b/.test(q) ||
+    /\b(what|how) (did|does|has|have) .* (say|said|guide|guided|discuss|mention|comment)\b/.test(q);
+
+  // A named holding: exposure, weight, value, cost or P&L for that position.
+  const named = filingIntent ? null : findHoldingInQuestion(q, holdings);
+  if (named && /\b(exposure|weight|percentage|percent|how much|worth|value|position|holding|invested|profit|loss|pnl|p&l|return|gain)\b/.test(q)) {
+    const weight = pct((named.currentValue / (total || 1)) * 100);
+    const cost = holdingCost(named);
+    const pnl = holdingPnl(named);
+    const rank = sorted.findIndex((h) => h.symbol === named.symbol) + 1;
     return {
       status: "answered",
       question,
       basis: "deterministic",
       answer:
-        `${top.symbol} is your largest holding at ${inr(top.currentValue)}, or ${pct((top.currentValue / (total || 1)) * 100)}% of portfolio value.` +
-        (second
-          ? ` ${second.symbol} is second at ${inr(second.currentValue)} (${pct((second.currentValue / (total || 1)) * 100)}%).`
-          : "") +
+        `${named.symbol} is ${weight}% of your portfolio at ${inr(named.currentValue)}` +
+        (rank > 0 ? `, your #${rank} holding by value` : "") +
+        (cost !== null && pnl !== null
+          ? `. You invested ${inr(cost)}; unrealised P&L is a ${signedMoney(pnl)} (${pct((pnl / (cost || 1)) * 100)}% on cost).`
+          : `.`) +
         ` [Portfolio · deterministic]`,
       citations: [],
     };
   }
 
-  if (/\b(concentrat|diversif|hhi|top two|top 2)\b/.test(q)) {
-    const top1 = sorted[0];
-    const top2 = sorted.slice(0, 2).reduce((s, h) => s + h.currentValue, 0);
-    const hhi = holdings.reduce((s, h) => s + Math.pow(h.currentValue / (total || 1), 2), 0);
+  // Sector-specific exposure: "how much do I have in IT?"
+  const namedSector = filingIntent ? null : findSectorInQuestion(q, holdings);
+  if (namedSector && /\b(exposure|weight|percentage|percent|how much|value|worth|position|holding|invested|largest|biggest)\b/.test(q)) {
+    const sectors = sectorValues(holdings);
+    const row = sectors.find(([sector]) => sector === namedSector);
+    if (row) {
+      const inSector = holdings.filter((h) => !h.isEtf && (h.sector || "Unclassified") === namedSector);
+      return {
+        status: "answered",
+        question,
+        basis: "deterministic",
+        answer:
+          `${namedSector} is ${pct((row[1] / (equity || 1)) * 100)}% of your equity holdings, worth ${inr(row[1])} across ` +
+          `${inSector.length} holding${inSector.length === 1 ? "" : "s"} (${inSector.map((h) => h.symbol).join(", ")}). ` +
+          `Sector percentages exclude ETFs. [Portfolio · deterministic]`,
+        citations: [],
+      };
+    }
+  }
+
+  // A named target that is not in the uploaded holdings: say so explicitly
+  // instead of silently falling back to a generic summary.
+  if (!namedSector && !filingIntent) {
+    const target = questionTargetName(q);
+    if (target && /\b(exposure|position|holding|weight|percentage|percent|how much|invested)\b/.test(q)) {
+      return {
+        status: "answered",
+        question,
+        basis: "deterministic",
+        answer:
+          `${target} does not appear in your uploaded holdings, so its portfolio weight is 0%. ` +
+          `Check the symbol or upload a fresh holdings file if you expected it in the portfolio. [Portfolio · deterministic]`,
+        citations: [],
+      };
+    }
+  }
+
+  // Best/worst performer and contribution questions.
+  if (/\b(best|worst|biggest|largest|top|highest|lowest|drive|drives|driver|drivers|contribution|contributor|contributors|gainer|loser|gained|lost)\b/.test(q) &&
+      /\b(performer|performance|return|returns|pnl|p&l|profit|loss|gain|gainer|loser|contribution|contribute|drive|drives)\b/.test(q)) {
+    if (byAbs.length === 0) {
+      return {
+        status: "insufficient",
+        question,
+        basis: "deterministic",
+        answer: "Your uploaded file does not carry cost or P&L figures, so I cannot rank performers without inventing a number.",
+        citations: [],
+      };
+    }
+    const bestAbs = byAbs[0];
+    const worstAbs = byAbs[byAbs.length - 1];
+    const bestPct = byPct[0];
+    const worstPct = byPct[byPct.length - 1];
     return {
       status: "answered",
       question,
       basis: "deterministic",
       answer:
-        `Top holding ${top1?.symbol ?? "—"} is ${pct(((top1?.currentValue ?? 0) / (total || 1)) * 100)}% of portfolio value; the top two are ${pct((top2 / (total || 1)) * 100)}%. ` +
-        `Herfindahl-Hirschman index across all holdings is ${hhi.toFixed(3)} (0–1; higher is more concentrated). [Portfolio · deterministic]`,
+        `By absolute P&L, your largest gain is ${bestAbs.h.symbol} at a ${signedMoney(bestAbs.pnl)}` +
+        (bestAbs.pnlPct !== null ? ` (${pct(bestAbs.pnlPct)}% on cost)` : "") +
+        `; the largest drag is ${worstAbs.h.symbol} at a ${signedMoney(worstAbs.pnl)}` +
+        (worstAbs.pnlPct !== null ? ` (${pct(worstAbs.pnlPct)}% on cost)` : "") +
+        `. By percentage, ${bestPct?.h.symbol ?? "—"} is best at ${bestPct?.pnlPct !== null && bestPct ? pct(bestPct.pnlPct) : "—"}% and ` +
+        `${worstPct?.h.symbol ?? "—"} is worst at ${worstPct?.pnlPct !== null && worstPct ? pct(worstPct.pnlPct) : "—"}%. ` +
+        `[Portfolio · deterministic]`,
       citations: [],
     };
   }
 
-  if (/\b(sector|industry)\b.*\b(exposure|weight|concentrat|largest|biggest)\b|\b(exposure|weight|concentrat|largest|biggest)\b.*\b(sector|industry)\b/.test(q)) {
-    const sectors = new Map<string, number>();
-    for (const h of holdings.filter((x) => !x.isEtf)) {
-      const key = h.sector || "Unclassified";
-      sectors.set(key, (sectors.get(key) ?? 0) + h.currentValue);
+  // Top N holdings / list all positions.
+  if (/\b(top|largest|biggest|highest|list|show|what are|which are|all)\b.*\b(holdings?|stocks?|positions?|allocations?)\b|\b(holdings?|stocks?|positions?)\b.*\b(top|largest|biggest|highest|list|all)\b/.test(q)) {
+    if (sorted.length === 0) return null;
+    const wantsAll = /\ball\b/.test(q) || /\blist\b/.test(q);
+    const n = wantsAll ? Math.min(sorted.length, 10) : requestedTopN(q, 5);
+    return {
+      status: "answered",
+      question,
+      basis: "deterministic",
+      answer:
+        `${wantsAll ? "Your holdings by current value" : `Your top ${Math.min(n, sorted.length)} holdings by current value`}: ` +
+        `${topHoldingsText(sorted, total, n)}. Total portfolio value is ${inr(total)}` +
+        (sorted.length > n ? `; ${sorted.length - n} smaller position${sorted.length - n === 1 ? "" : "s"} omitted.` : ".") +
+        ` [Portfolio · deterministic]`,
+      citations: [],
+    };
+  }
+
+  // Number of positions.
+  if (/\b(how many|number of|count)\b.*\b(holdings?|stocks?|positions?|companies|etfs?)\b|\b(holdings?|stocks?|positions?)\b.*\b(how many|number of|count)\b/.test(q)) {
+    const equityCount = holdings.filter((h) => !h.isEtf).length;
+    const etfCount = holdings.length - equityCount;
+    return {
+      status: "answered",
+      question,
+      basis: "deterministic",
+      answer:
+        `You hold ${holdings.length} position${holdings.length === 1 ? "" : "s"}: ` +
+        `${equityCount} equity stock${equityCount === 1 ? "" : "s"} and ${etfCount} ETF${etfCount === 1 ? "" : "s"}. ` +
+        `Total portfolio value is ${inr(total)}. [Portfolio · deterministic]`,
+      citations: [],
+    };
+  }
+
+  // ETF allocation.
+  if (/\betfs?\b|\bexchange traded\b/.test(q)) {
+    const etfs = holdings.filter((h) => h.isEtf);
+    const etfValue = etfs.reduce((s, h) => s + h.currentValue, 0);
+    return {
+      status: "answered",
+      question,
+      basis: "deterministic",
+      answer:
+        etfs.length === 0
+          ? `You have no ETF positions in this portfolio. [Portfolio · deterministic]`
+          : `You hold ${etfs.length} ETF position${etfs.length === 1 ? "" : "s"} worth ${inr(etfValue)}, ` +
+            `${pct((etfValue / (total || 1)) * 100)}% of portfolio value: ${etfs.map((h) => `${h.symbol} ${inr(h.currentValue)}`).join("; ")}. ` +
+            `[Portfolio · deterministic]`,
+      citations: [],
+    };
+  }
+
+  // Total value, invested amount, overall P&L and return.
+  const asksValue = /\b(total|overall|current|market|portfolio)\b.*\b(value|worth)\b|\bportfolio worth\b|\bnet worth\b|\bhow much\b.*\bportfolio\b.*\b(worth|value)\b/.test(q);
+  const asksInvested = /\b(invested|investment amount|amount invested|cost basis|capital deployed|how much (have i|did i) (invest|put))\b/.test(q);
+  const asksPnl = /\b(profit|loss|p&l|pnl|gains?|returns?|performance)\b/.test(q) || /\bam i (in )?(profit|loss)\b/.test(q) || /\bhow (much|is my).*(made|lost|gain|profit)\b/.test(q);
+  if (asksValue || asksInvested || asksPnl) {
+    if (!costs && (asksInvested || asksPnl)) {
+      return {
+        status: "insufficient",
+        question,
+        basis: "deterministic",
+        answer: "Your uploaded file does not carry invested value or P&L, so I cannot compute that without inventing a number.",
+        citations: [],
+      };
     }
-    const list = [...sectors.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    if (asksInvested && costs) {
+      return {
+        status: "answered",
+        question,
+        basis: "deterministic",
+        answer:
+          `You have invested ${inr(costs.invested)} across ${costs.covered} holding${costs.covered === 1 ? "" : "s"}. ` +
+          `Current value is ${inr(total)}, so unrealised P&L is a ${signedMoney(costs.pnl)} (${pct(costs.pnlPct)}% on cost). ` +
+          `[Portfolio · deterministic]`,
+        citations: [],
+      };
+    }
+    if (asksPnl && costs) {
+      return {
+        status: "answered",
+        question,
+        basis: "deterministic",
+        answer:
+          `Your portfolio is at a ${signedMoney(costs.pnl)} on ${inr(costs.invested)} invested (${pct(costs.pnlPct)}%). ` +
+          `Current value is ${inr(total)}. ` +
+          (byAbs.length > 0
+            ? `${byAbs[0].h.symbol} is the largest absolute gain at a ${signedMoney(byAbs[0].pnl)}; ${byAbs[byAbs.length - 1].h.symbol} is the largest drag at a ${signedMoney(byAbs[byAbs.length - 1].pnl)}. `
+            : "") +
+          `[Portfolio · deterministic]`,
+        citations: [],
+      };
+    }
+    return snapshotAnswer(question, holdings, total, equity, sorted, costs);
+  }
+
+  // Sector exposure / largest sector.
+  if (/\b(sector|industry)\b/.test(q) && /\b(exposure|weight|concentrat\w*|largest|biggest|top|how much|value|worth)\b/.test(q)) {
+    const list = sectorValues(holdings).slice(0, 5);
     if (list.length === 0) return null;
     return {
       status: "answered",
@@ -263,6 +608,25 @@ function deterministicAnswer(
     };
   }
 
+  // Concentration / diversification.
+  if (/\b(concentrat\w*|diversif\w*|hhi|top two|top 2)\b/.test(q)) {
+    const top1 = sorted[0];
+    const top2 = sorted.slice(0, 2).reduce((s, h) => s + h.currentValue, 0);
+    const hhi = holdings.reduce((s, h) => s + Math.pow(h.currentValue / (total || 1), 2), 0);
+    const sectors = sectorValues(holdings);
+    return {
+      status: "answered",
+      question,
+      basis: "deterministic",
+      answer:
+        `Top holding ${top1?.symbol ?? "—"} is ${pct(((top1?.currentValue ?? 0) / (total || 1)) * 100)}% of portfolio value; the top two are ${pct((top2 / (total || 1)) * 100)}%. ` +
+        (sectors[0] ? `The largest sector, ${sectors[0][0]}, is ${pct((sectors[0][1] / (equity || 1)) * 100)}% of equity. ` : "") +
+        `Herfindahl-Hirschman index across all holdings is ${hhi.toFixed(3)} (0–1; higher is more concentrated). [Portfolio · deterministic]`,
+      citations: [],
+    };
+  }
+
+  // Weighted P/E.
   if (/\b(p\/e|pe ratio|price to earnings|price-earnings|valuation multiple)\b/.test(q)) {
     let peSum = 0;
     let peWeight = 0;
@@ -298,6 +662,7 @@ function deterministicAnswer(
     };
   }
 
+  // Promoter selling / pledge.
   if (/\b(promoter|pledge|pledging)\b/.test(q)) {
     const flagged = holdings
       .map((h) => ({ h, p: intel.get(h.symbol.toUpperCase())?.fundamentals?.promoter }))
@@ -333,14 +698,25 @@ function deterministicAnswer(
     };
   }
 
+  // Shared risks / red flags. Without cached filing evidence, still give the
+  // arithmetic concentration risks instead of withholding everything.
   if (/\b(shared|common|biggest|largest|main|top)\b.*\b(risks?|red flags?|themes?|concerns?)\b|\b(risks?|red flags?|themes?|concerns?)\b.*\b(shared|common|portfolio)\b/.test(q)) {
     if (themes.length === 0) {
+      const top1 = sorted[0];
+      const top2 = sorted.slice(0, 2).reduce((s, h) => s + h.currentValue, 0);
+      const hhi = holdings.reduce((s, h) => s + Math.pow(h.currentValue / (total || 1), 2), 0);
+      const sectors = sectorValues(holdings);
       return {
-        status: "insufficient",
+        status: "answered",
         question,
         basis: "deterministic",
         answer:
-          "No cached, quote-verified red flag is available for your indexed holdings yet, so there is no shared risk theme to report.",
+          `No quote-verified filing red flag is cached yet, but the arithmetic risks are clear: ` +
+          `top holding ${top1?.symbol ?? "—"} is ${pct(((top1?.currentValue ?? 0) / (total || 1)) * 100)}% of portfolio value, ` +
+          `the top two are ${pct((top2 / (total || 1)) * 100)}%` +
+          (sectors[0] ? `, and ${sectors[0][0]} is ${pct((sectors[0][1] / (equity || 1)) * 100)}% of equity` : "") +
+          ` (HHI ${hhi.toFixed(3)}). Open a holding's Deep Dive and scan its filings for quote-backed risk themes. ` +
+          `[Portfolio · deterministic]`,
         citations: [],
       };
     }
@@ -370,20 +746,16 @@ function deterministicAnswer(
     };
   }
 
-  if (/\b(best|worst|biggest|largest|drive|drives|driver|drivers|contribution|contributor)\b.*\b(return|returns|pnl|p&l|performer|wealth)\b|\b(return|returns|pnl|p&l|performer|wealth)\b.*\b(best|worst|biggest|largest|drive|drives|driver|drivers|contribution|contributor)\b/.test(q)) {
-    const withPnl = holdings.filter((h) => typeof h.pnl === "number");
-    if (withPnl.length === 0) return null;
-    const best = [...withPnl].sort((a, b) => (b.pnl ?? 0) - (a.pnl ?? 0))[0];
-    const worst = [...withPnl].sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))[0];
-    return {
-      status: "answered",
-      question,
-      basis: "deterministic",
-      answer:
-        `Your largest absolute gain is ${best.symbol} at ${inr(best.pnl ?? 0)} (${pct((best.pnl ?? 0) / (Math.abs(best.investedValue ?? best.pnl ?? 1) || 1) * 100)}% on cost). ` +
-        `The largest absolute loss is ${worst.symbol} at ${inr(worst.pnl ?? 0)}. [Portfolio · deterministic]`,
-      citations: [],
-    };
+  // Explicit summary/overview requests.
+  if (/\b(summar|overview|snapshot|breakdown|what do i own|how is my portfolio|how am i doing|tell me about my portfolio|analyse my portfolio|analyze my portfolio)\b/.test(q)) {
+    return snapshotAnswer(question, holdings, total, equity, sorted, costs);
+  }
+
+  // A portfolio-related question that did not match a narrower intent still
+  // gets the deterministic arithmetic view rather than a bare refusal.
+  const portfolioRelated = /\b(portfolio|holding|holdings|stock|stocks|position|positions|invest|invested|investment|value|worth|profit|loss|return|sector|industry|diversif\w*|concentrat\w*|exposure|weight|allocation|etf|pnl|p&l|gain|performer)\b/.test(q);
+  if (portfolioRelated && !filingIntent) {
+    return snapshotAnswer(question, holdings, total, equity, sorted, costs);
   }
 
   return null;
@@ -551,11 +923,13 @@ export async function answerPortfolioQuestion(
   if (deterministic) return deterministic;
 
   if (evidence.length === 0) {
+    const named = findHoldingInQuestion(normalize(question), holdings);
     return {
       status: "insufficient",
       question,
-      answer:
-        "None of your indexed holdings has a cached, quote-verified brief yet, so there is no filing evidence to answer that. Scan the holdings first, then ask again.",
+      answer: named
+        ? `No cached, quote-verified filing brief is available for ${named.symbol} yet, so there is no filing evidence to quote. Open ${named.symbol}'s Deep Dive and scan its filings, then ask again.`
+        : "None of your indexed holdings has a cached, quote-verified brief yet, so there is no filing evidence to answer that. Scan the holdings first, then ask again.",
       citations: [],
       basis: "none",
     };

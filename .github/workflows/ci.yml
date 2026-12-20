@@ -31,3 +31,6 @@ jobs:
 
       - name: Portfolio import gate
         run: npm run test:imports
+
+      - name: Ask AI gate
+        run: npm run test:ask

@@ -20,6 +20,7 @@
     "test:hardening": "tsx scripts/test-hardening.ts",
     "test:features": "tsx scripts/test-features.ts",
     "test:imports": "tsx scripts/test-portfolio-import.ts",
+    "test:ask": "tsx scripts/test-ask-portfolio.ts",
     "test:mcp": "tsx scripts/test-mcp.ts",
     "db:migrate": "tsx scripts/apply-migration.ts",
     "db:seed-instruments": "tsx scripts/seed-instruments.ts"

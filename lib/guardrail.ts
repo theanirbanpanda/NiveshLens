@@ -105,10 +105,28 @@ export function shouldEscalateToModel(question: string): boolean {
   const plainFactual =
     /^(what|how|when|where|which|who|did|does|do|is|are|was|were|why)\b/i.test(q) &&
     /\b(management|company|transcript|filing|call|quarter|results)\b/i.test(q);
+
+  // Neutral arithmetic/overview requests are not advice. "Summarise my
+  // portfolio", "what is my profit?" or "how many stocks do I own?" must not
+  // be sent to an advice classifier that can misread them as personal advice.
+  const asksForDecision =
+    /\b(should|shall|what would you|what do you think|do you think|good time|right time|what to do|what to (buy|sell|invest)|which .* to (buy|sell|invest))\b/i.test(q);
+  const neutralPortfolioRequest =
+    !asksForDecision &&
+    /^(summar|overview|breakdown|snapshot|show|list|tell me|what|how|which|where|when|who|give me|am i|do i|does my|is my|are my)\b/i.test(q) &&
+    /\b(portfolio|holding|holdings|stock|stocks|sector|industry|value|worth|invested|investment|profit|loss|return|returns|exposure|weight|allocation|diversif|concentrat|etf|pnl|p&l|gain|performer|position|positions|cost)\b/i.test(q);
+
+  // Only decision/advice language makes a personal-finance question ambiguous.
+  // Merely mentioning "my portfolio" or "my profit" is a factual arithmetic ask.
+  const decisionLanguage =
+    /\b(should|shall|would|could|recommend|suggest|advice|invest|allocate|buy|sell|hold|switch|book|park|deploy|keep cash|good time|right time|worth (buying|investing)|what do you think)\b/i.test(q);
   const valuationContext = /\b(cheap|expensive|undervalued|overvalued)\b/i.test(q);
   const factualCostContext =
     /\b(raw materials?|input costs?|commodity prices?|power costs?|freight costs?)\b|\b(?:got|became|turned)\s+(?:cheaper|expensive|costlier)\b/i.test(q);
-  return ((personal && financial) || (valuationContext && !factualCostContext)) && !plainFactual;
+  return (
+    (personal && financial && decisionLanguage && !neutralPortfolioRequest) ||
+    (valuationContext && !factualCostContext)
+  ) && !plainFactual;
 }
 
 const IntentSchema = z.object({
