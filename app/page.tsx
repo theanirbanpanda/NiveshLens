@@ -473,11 +473,6 @@ export default function HomePage() {
               }`}
             >
               <p className="text-sm font-medium text-main">Drop a holdings file here</p>
-              <p className="mx-auto mt-1.5 max-w-md text-[11px] leading-relaxed text-dim">
-                Zerodha, Groww, Dhan, INDmoney, Upstox, Angel One or any other broker export — Excel, CSV or
-                generic columns — is mapped into one standard in-memory template. Files are never stored; reloading
-                or leaving clears the workspace. Filings are discovered automatically — you never upload a PDF.
-              </p>
               <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-center">
                 <button
                   onClick={() => inputRef.current?.click()}
