@@ -145,6 +145,30 @@ export function computeSurveillance(
   };
 }
 
+/**
+ * Normalised lookup keys for broker rows that print a company name instead of
+ * an NSE symbol ("Reliance Industries Ltd." -> reliance industries limited /
+ * reliance industries). Used only after ISIN and exact symbol resolution fail.
+ */
+function companyNameKeys(raw: string): string[] {
+  const base = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (!base) return [];
+  const stripped = base
+    .replace(/\s+(?:limited|ltd|private limited|pvt ltd|pvt limited|inc|corp|corporation|plc)$/i, "")
+    .trim();
+  const keys = new Set<string>();
+  for (const root of [base, stripped]) {
+    if (!root) continue;
+    keys.add(root);
+    keys.add(`${root} limited`);
+    keys.add(`${root} ltd`);
+  }
+  return [...keys];
+}
+
 export async function instrumentsForHoldings(
   holdings: Array<{ isin?: string | null; symbol: string }>,
 ): Promise<Map<string, InstrumentRow>> {
@@ -166,6 +190,40 @@ export async function instrumentsForHoldings(
     const key = (r.nse_symbol ?? "").toUpperCase();
     if (key && !out.has(key)) out.set(key, map(r));
   }
+
+  // Broker exports that print only "Reliance Industries Limited" (no ticker)
+  // still resolve to RELIANCE through the instrument master's company_name.
+  const needName = new Set<string>();
+  for (const h of holdings) {
+    const sym = h.symbol.toUpperCase();
+    const byIsin = h.isin ? out.has(h.isin.toUpperCase()) : false;
+    if (!byIsin && !out.has(sym) && !out.has(stripBrokerSuffix(sym))) needName.add(sym);
+  }
+  const lookupKeys = [...new Set([...needName].flatMap(companyNameKeys))];
+  if (lookupKeys.length > 0) {
+    const nameRows = await query<RawRow>(
+      `${SELECT}
+        where btrim(regexp_replace(lower(company_name), '[^a-z0-9]+', ' ', 'g')) = any($1::text[])`,
+      [lookupKeys],
+    );
+    const byName = new Map<string, InstrumentRow>();
+    for (const r of nameRows) {
+      const inst = map(r);
+      for (const key of companyNameKeys(inst.companyName ?? "")) {
+        if (!byName.has(key)) byName.set(key, inst);
+      }
+    }
+    for (const sym of needName) {
+      for (const key of companyNameKeys(sym)) {
+        const hit = byName.get(key);
+        if (hit) {
+          out.set(sym, hit);
+          break;
+        }
+      }
+    }
+  }
+
   return out;
 }
 

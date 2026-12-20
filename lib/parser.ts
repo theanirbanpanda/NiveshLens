@@ -1,7 +1,23 @@
 import * as XLSX from "xlsx";
 import { z } from "zod";
 import { callLLMWithFallback } from "./llm";
+import {
+  COLUMN_KEYS as HOLDING_COLUMN_KEYS,
+  cleanCell,
+  detectBroker,
+  matchColumns,
+  matchExtraColumns,
+  normalizeHeader,
+  type ColumnKey,
+} from "./portfolioAdapters";
+import {
+  CANONICAL_PORTFOLIO_VERSION,
+  CanonicalHoldingSchema,
+  CanonicalHoldingsSchema,
+  assertCanonicalPortfolio,
+} from "./portfolioSchema";
 import type {
+  Broker,
   FileFormat,
   HoldingsFileMeta,
   MappingSource,
@@ -10,129 +26,114 @@ import type {
 } from "./types";
 
 /**
- * Portfolio parser.
+ * Portfolio importer.
  *
- * Fast path: Zerodha Console .xlsx, detected by the exact "Symbol"+"ISIN"
- * header. That path is untouched, so the Phase 1 gate and reconciliation keep
- * working byte-for-byte.
+ * Every source file is only an adapter: the reader maps whatever columns the
+ * broker prints into the canonical in-memory `ParsedPortfolio` shape
+ * (`lib/portfolioSchema.ts`). All risk, tax, contagion and Ask logic runs on
+ * that canonical document, never on raw broker rows. Nothing is persisted:
+ * the document lives only in the request / browser workspace memory.
  *
- * Universal path: any .xlsx or .csv a recruiter might hand us.
- *   A. scan for the real header row above the junk/metadata block
- *   B. match logical columns through an alias dictionary
- *   C. if required columns are still missing, send ONLY the header row and
- *      value shapes for two sample rows (no cell text, so no PII) to the model
- *      and ask it to infer the column indices
- *   D. return the mapping so the UI can ask for a 1-click confirmation
- *
- * This is the only module that knows about spreadsheet layouts. Broker
- * additions (Groww, Upstox) can be dropped in as another alias set.
+ * Paths, in order:
+ *   1. Exact Zerodha .xlsx fast path (unchanged contract for the sample and
+ *      Phase 1 reconciliation).
+ *   2. Universal path for .xlsx, .xls, .ods and .csv:
+ *      a. scan every sheet/row for a holdings header above any junk/metadata;
+ *      b. match logical columns through a broker-neutral alias dictionary
+ *         (Zerodha, Groww, Dhan, INDmoney, Upstox, Angel One, generic);
+ *      c. if required columns are still missing, send only the header row and
+ *         value shapes of two sample rows (no cell contents, so no PII) to the
+ *         model to infer column indexes;
+ *      d. normalise every row (derive missing price/value, combine duplicate
+ *         rows, skip bad/total rows with warnings) into the canonical template.
  */
 
-const HoldingSchema = z.object({
-  symbol: z.string().min(1),
-  isin: z.string(),
-  sector: z.string().min(1),
-  qty: z.number().finite().positive(),
-  avgPrice: z.number().finite().nonnegative(),
-  ltp: z.number().finite().nonnegative(),
-  investedValue: z.number().finite(),
-  currentValue: z.number().finite(),
-  pnl: z.number().finite(),
-  pnlPct: z.number().finite(),
-  isEtf: z.boolean(),
-  qtyLongTerm: z.number().finite().nonnegative().optional(),
-  reportedPnl: z.number().finite().optional(),
-});
+export { BROKER_LABELS, COLUMN_KEYS, type ColumnKey } from "./portfolioAdapters";
 
-const HoldingsSchema = z.array(HoldingSchema);
+const HoldingSchema = CanonicalHoldingSchema;
+const HoldingsSchema = CanonicalHoldingsSchema;
 
 const EPSILON = 1e-9;
 const round2 = (n: number) => Math.round((n + Math.sign(n) * EPSILON) * 100) / 100;
+const roundQty = (n: number) => Math.round((n + Math.sign(n) * EPSILON) * 1_000_000) / 1_000_000;
 
-export const COLUMN_KEYS = [
-  "symbol",
-  "isin",
-  "sector",
-  "qty",
-  "avgPrice",
-  "ltp",
-  "investedValue",
-  "currentValue",
-] as const;
-
-export type ColumnKey = (typeof COLUMN_KEYS)[number];
-
-const HEADER_ALIASES: Record<ColumnKey, string[]> = {
-  symbol: [
-    "symbol",
-    "ticker",
-    "scrip",
-    "scrip name",
-    "stock",
-    "stock name",
-    "company",
-    "company name",
-    "security",
-    "security name",
-    "instrument",
-    "name",
-  ],
-  isin: ["isin", "isin code", "isin no"],
-  sector: ["sector", "industry", "segment", "asset class", "instrument type", "category"],
-  qty: ["qty", "quantity", "quantity available", "shares", "units", "no of shares", "no. of shares", "holding qty"],
-  avgPrice: [
-    "avg price",
-    "average price",
-    "avg buy price",
-    "buy price",
-    "purchase price",
-    "cost price",
-    "avg cost",
-    "average cost",
-    "cost",
-    "buy avg",
-  ],
-  ltp: [
-    "ltp",
-    "last price",
-    "last traded price",
-    "current price",
-    "market price",
-    "current market price",
-    "cmp",
-    "closing price",
-    "previous closing price",
-    "price",
-  ],
-  investedValue: ["invested", "invested value", "amount invested", "cost value", "total cost", "investment"],
-  currentValue: ["current value", "present value", "market value", "value", "valuation"],
-};
-
-const REQUIRED: ColumnKey[] = ["symbol", "qty"];
+/* --------------------------------------------------------- cell normalising */
 
 function norm(v: unknown): string {
-  return String(v ?? "")
-    .replace(/\u00a0/g, " ")
-    .trim();
+  return cleanCell(v);
 }
 
-function normHeader(v: unknown): string {
-  return norm(v)
-    .toLowerCase()
-    .replace(/[^a-z0-9%]+/g, " ")
-    .trim();
+/**
+ * Parses Indian/broker number formats: `₹1,23,456.50`, `(1,234.50)`,
+ * `-1234`, `12.5%`, `1.2L`, `2.5 Cr`. Returns null for blanks or garbage so a
+ * broken row can be skipped instead of turning into a fake zero.
+ */
+function parseNum(v: unknown): number | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  let s = norm(v)
+    .replace(/\u2212/g, "-")
+    .replace(/[₹$]/g, "")
+    .replace(/\b(?:rs\.?|inr)\b/gi, "")
+    .replace(/,/g, "")
+    .replace(/\s+/g, "");
+  if (!s || /^[-–—]+$/.test(s) || /^(?:n\/?a|nil|null)$/i.test(s)) return null;
+  let negative = false;
+  if (/^\(.*\)$/.test(s)) {
+    negative = true;
+    s = s.slice(1, -1);
+  }
+  if (s.endsWith("%")) s = s.slice(0, -1);
+  let multiplier = 1;
+  const suffix = s.match(/(crore|cr|lakh|lac|l|k)$/i);
+  if (suffix) {
+    const token = suffix[1].toLowerCase();
+    multiplier = token === "k" ? 1e3 : token === "l" || token.startsWith("l") ? 1e5 : 1e7;
+    s = s.slice(0, -suffix[0].length);
+  }
+  if (!s || !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)) return null;
+  const n = Number(s) * multiplier;
+  if (!Number.isFinite(n)) return null;
+  return negative ? -Math.abs(n) : n;
 }
 
 function num(v: unknown): number {
-  if (typeof v === "number") return v;
-  const cleaned = norm(v).replace(/[₹,\s]/g, "");
-  if (cleaned === "" || cleaned === "-") return 0;
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? n : 0;
+  return parseNum(v) ?? 0;
 }
+
+/** True when a cell is a finite numeric or a broker-formatted number. */
+function looksNumeric(v: unknown): boolean {
+  return parseNum(v) !== null;
+}
+
+function isSummaryLabel(raw: string): boolean {
+  const s = raw.toLowerCase().replace(/[^a-z]+/g, " ").trim();
+  if (!s) return false;
+  return /(?:^|\s)(grand total|sub ?total|total|summary|closing balance|opening balance|net total)(?:\s|$)/.test(s);
+}
+
+function cleanSymbol(raw: string): string {
+  let s = cleanCell(raw).replace(/^["'`]+|["'`]+$/g, "").trim().toUpperCase();
+  s = s.replace(/^(?:NSE|BSE|NSECM|NSI|XNSE|XBOM|NSE_EQ|BSE_EQ)\s*[:|-]\s*/i, "");
+  s = s.replace(/\.(NS|BO)$/i, "");
+  return s.trim();
+}
+
+function isValidIsin(raw: string): boolean {
+  return /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(raw);
+}
+
+function withOptional<T extends Record<string, unknown>>(obj: T): T {
+  for (const key of Object.keys(obj)) {
+    if (obj[key] === undefined) delete obj[key];
+  }
+  return obj;
+}
+
+/* ------------------------------------------------------------ workbook rows */
 
 function sheetToRows(workbook: XLSX.WorkBook, name: string): unknown[][] {
   const sheet = workbook.Sheets[name];
+  if (!sheet) return [];
   return XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
     raw: true,
@@ -141,7 +142,7 @@ function sheetToRows(workbook: XLSX.WorkBook, name: string): unknown[][] {
   });
 }
 
-/** Header lookup that tolerates Zerodha's Equity vs Combined variants. */
+/** Raw-row column lookup used by the exact Zerodha path and banner readers. */
 function buildColumns(headerRow: unknown[]): Record<string, number> {
   const map: Record<string, number> = {};
   headerRow.forEach((cell, i) => {
@@ -159,51 +160,7 @@ function pick(cols: Record<string, number>, ...candidates: string[]): number | u
   return undefined;
 }
 
-function findZerodhaHeaderRow(rows: unknown[][]): number {
-  for (let i = 0; i < Math.min(rows.length, 80); i++) {
-    const cells = rows[i].map((c) => norm(c).toLowerCase());
-    if (cells.includes("symbol") && cells.includes("isin")) return i;
-  }
-  return -1;
-}
-
-/**
- * Reads the key/value summary block Zerodha prints above the table.
- * Only rows ABOVE the holdings header are considered, and the value cell must
- * parse as a number — otherwise the table header ("Unrealized P&L") would be
- * mistaken for a summary row.
- */
-function readBrokerSummary(rows: unknown[][], headerIdx: number): HoldingsFileMeta["brokerSummary"] | undefined {
-  const wanted: Array<[RegExp, keyof NonNullable<HoldingsFileMeta["brokerSummary"]>]> = [
-    [/^invested/i, "invested"],
-    [/^present value|^current value/i, "currentValue"],
-    [/^unrealized p&l$|^unrealised p&l$/i, "pnl"],
-    [/^unrealized p&l pct|^unrealised p&l pct/i, "pnlPct"],
-  ];
-  const out: NonNullable<HoldingsFileMeta["brokerSummary"]> = {};
-  let found = false;
-
-  for (const row of rows.slice(0, Math.max(headerIdx, 0))) {
-    for (let i = 0; i < row.length; i++) {
-      const label = norm(row[i]);
-      if (!label) continue;
-      for (const [re, key] of wanted) {
-        if (!re.test(label)) continue;
-        const raw = norm(row[i + 1]).replace(/[₹,\s]/g, "");
-        if (raw === "" || !Number.isFinite(Number(raw))) continue;
-        out[key] = num(row[i + 1]);
-        found = true;
-      }
-    }
-  }
-  return found ? out : undefined;
-}
-
-function findHeaderRow(rows: unknown[][]): number {
-  return findZerodhaHeaderRow(rows);
-}
-
-/* --------------------------------------------------- statement identity */
+/* ------------------------------------------------------------- statement meta */
 
 const MONTHS: Record<string, string> = {
   jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
@@ -292,154 +249,195 @@ function readStatementIdentity(
   return out;
 }
 
-/* --------------------------------------------------- universal column match */
+/**
+ * Reads the key/value summary block printed above the table. Only rows ABOVE
+ * the holdings header are considered, and the value cell must parse as a
+ * number — otherwise the table header ("Unrealized P&L") would be mistaken
+ * for a summary row.
+ */
+function readBrokerSummary(
+  rows: unknown[][],
+  headerIdx: number,
+): HoldingsFileMeta["brokerSummary"] | undefined {
+  const wanted: Array<[RegExp, keyof NonNullable<HoldingsFileMeta["brokerSummary"]>]> = [
+    [/^invested(?:\s+value|\s+amount)?$/i, "invested"],
+    [/^present value|^current value|^market value/i, "currentValue"],
+    [/^unrealized p&l$|^unrealised p&l$|^unrealized pnl$|^unrealised pnl$/i, "pnl"],
+    [/^unrealized p&l pct|^unrealised p&l pct|^unrealized pnl pct/i, "pnlPct"],
+  ];
+  const out: NonNullable<HoldingsFileMeta["brokerSummary"]> = {};
+  let found = false;
 
-interface ColumnMatch {
-  index: number;
-  header: string;
+  for (const row of rows.slice(0, Math.max(headerIdx, 0))) {
+    for (let i = 0; i < row.length; i++) {
+      const label = norm(row[i]).replace(/\.$/, "");
+      if (!label) continue;
+      for (const [re, key] of wanted) {
+        if (!re.test(label)) continue;
+        const parsed = parseNum(row[i + 1]);
+        if (parsed === null) continue;
+        out[key] = parsed;
+        found = true;
+      }
+    }
+  }
+  return found ? out : undefined;
+}
+
+/* ------------------------------------------------------- header detection */
+
+interface HeaderCandidate {
+  headerIdx: number;
+  dataStartIdx: number;
+  headers: string[];
+  columns: Partial<Record<ColumnKey, number>>;
+  mapping: Partial<Record<ColumnKey, string>>;
+  score: number;
+}
+
+function columnsFromHeaders(headers: unknown[]): {
+  columns: Partial<Record<ColumnKey, number>>;
+  mapping: Partial<Record<ColumnKey, string>>;
+} {
+  const matched = matchColumns(headers);
+  const columns: Partial<Record<ColumnKey, number>> = {};
+  const mapping: Partial<Record<ColumnKey, string>> = {};
+  for (const key of HOLDING_COLUMN_KEYS) {
+    const hit = matched[key];
+    if (!hit) continue;
+    columns[key] = hit.index;
+    mapping[key] = hit.header;
+  }
+  return { columns, mapping };
+}
+
+function hasCoreColumns(columns: Partial<Record<ColumnKey, number>>): boolean {
+  const hasId = columns.symbol !== undefined || columns.isin !== undefined;
+  const hasCost = columns.avgPrice !== undefined || columns.investedValue !== undefined;
+  const canGetQty =
+    columns.qty !== undefined ||
+    (columns.avgPrice !== undefined && columns.investedValue !== undefined) ||
+    (columns.ltp !== undefined && columns.currentValue !== undefined);
+  return hasId && hasCost && canGetQty;
+}
+
+function numericRowsAhead(rows: unknown[][], dataStartIdx: number): number {
+  let maxNumeric = 0;
+  for (let r = dataStartIdx; r < Math.min(rows.length, dataStartIdx + 6); r++) {
+    const row = rows[r] ?? [];
+    const cells = row.map(cleanCell).filter(Boolean);
+    if (cells.length === 0) continue;
+    const numeric = cells.filter(looksNumeric).length;
+    maxNumeric = Math.max(maxNumeric, numeric);
+  }
+  return maxNumeric;
+}
+
+function evaluateHeaderRow(
+  rows: unknown[][],
+  headerIdx: number,
+  dataStartIdx: number,
+  headers: string[],
+): HeaderCandidate | null {
+  const cells = headers.map(cleanCell);
+  const nonEmpty = cells.filter(Boolean);
+  if (nonEmpty.length < 2) return null;
+  const numericCells = nonEmpty.filter(looksNumeric).length;
+  if (numericCells > Math.floor(nonEmpty.length / 2)) return null;
+
+  const { columns, mapping } = columnsFromHeaders(headers);
+  if (!hasCoreColumns(columns)) return null;
+
+  let numericNext = numericRowsAhead(rows, dataStartIdx);
+  // A total-only/empty trailing row should not disqualify a header; if the
+  // next row is blank but a later row has data, numericRowsAhead covers it.
+  if (numericNext === 0 && rows.length > dataStartIdx) {
+    return null;
+  }
+  numericNext = Math.max(1, numericNext);
+
+  let score = 0;
+  score += columns.symbol !== undefined ? 12 : columns.isin !== undefined ? 8 : 0;
+  score += columns.qty !== undefined ? 10 : 0;
+  score += columns.avgPrice !== undefined ? 8 : 0;
+  score += columns.ltp !== undefined ? 8 : 0;
+  score += columns.investedValue !== undefined ? 5 : 0;
+  score += columns.currentValue !== undefined ? 5 : 0;
+  score += columns.isin !== undefined ? 3 : 0;
+  score += columns.sector !== undefined ? 2 : 0;
+  score += Math.min(numericNext, 5);
+
+  return { headerIdx, dataStartIdx, headers: cells, columns, mapping, score };
+}
+
+function combineHeaderRows(top: unknown[], bottom: unknown[]): string[] {
+  const width = Math.max(top.length, bottom.length);
+  return Array.from({ length: width }, (_, c) => {
+    const a = cleanCell(top[c]);
+    const b = cleanCell(bottom[c]);
+    if (a && b && normalizeHeader(a) !== normalizeHeader(b)) return `${a} ${b}`;
+    return a || b;
+  });
+}
+
+function findHeaderCandidate(rows: unknown[][]): HeaderCandidate | null {
+  let best: HeaderCandidate | null = null;
+  const limit = Math.min(rows.length - 1, 100);
+
+  for (let i = 0; i < limit; i++) {
+    const singleHeaders = (rows[i] ?? []).map(cleanCell);
+    if (singleHeaders.filter(Boolean).length >= 2) {
+      const single = evaluateHeaderRow(rows, i, i + 1, singleHeaders);
+      if (single && (!best || single.score > best.score)) best = single;
+    }
+
+    // Two-row grouped headers (a merged top label over sub-column labels).
+    // Only merge when the bottom row alone is not already a complete header,
+    // so a metadata line directly above a normal header is never merged in.
+    if (i + 2 < rows.length) {
+      const bottom = (rows[i + 1] ?? []).map(cleanCell);
+      const bottomNonEmpty = bottom.filter(Boolean);
+      const bottomNumeric = bottomNonEmpty.filter(looksNumeric).length;
+      const afterHasNumeric = (rows[i + 2] ?? []).some((c) => looksNumeric(c));
+      const bottomAlone = evaluateHeaderRow(rows, i + 1, i + 2, bottom);
+      if (bottomNonEmpty.length >= 2 && bottomNumeric === 0 && afterHasNumeric && !bottomAlone) {
+        const combined = combineHeaderRows(rows[i] ?? [], rows[i + 1] ?? []);
+        const combo = evaluateHeaderRow(rows, i, i + 2, combined);
+        if (combo && (!best || combo.score > best.score)) best = combo;
+      }
+    }
+  }
+
+  return best;
 }
 
 /**
- * Exact alias match first, then guarded substring match. Guards stop
- * "Average Price" being taken as LTP, or "Company ISIN" being taken as the
- * company name.
+ * Header shape fallback for wholly unknown vocabulary ("Instrument Name",
+ * "Units Held"...). The model then resolves the meaning from header text and
+ * the value shapes of two sample rows.
  */
-function matchColumns(headers: unknown[]): Partial<Record<ColumnKey, ColumnMatch>> {
-  const normalized = headers.map(normHeader);
-  const used = new Set<number>();
-  const out: Partial<Record<ColumnKey, ColumnMatch>> = {};
-
-  const claim = (key: ColumnKey, index: number) => {
-    if (index < 0 || index >= headers.length || used.has(index)) return;
-    out[key] = { index, header: norm(headers[index]) };
-    used.add(index);
-  };
-
-  // 1. exact matches
-  for (const key of COLUMN_KEYS) {
-    if (out[key]) continue;
-    for (const alias of HEADER_ALIASES[key]) {
-      const a = normHeader(alias);
-      const idx = normalized.findIndex((h, i) => h === a && !used.has(i));
-      if (idx >= 0) {
-        claim(key, idx);
-        break;
-      }
-    }
-  }
-
-  // 2. guarded substring matches for the remaining keys
-  const has = (h: string, ...terms: string[]) => terms.some((t) => h.includes(t));
-  for (const key of COLUMN_KEYS) {
-    if (out[key]) continue;
-    for (let i = 0; i < normalized.length; i++) {
-      if (used.has(i)) continue;
-      const h = normalized[i];
-      if (!h) continue;
-
-      if (key === "symbol") {
-        if (has(h, "symbol", "ticker", "scrip", "stock", "company", "security", "instrument")) {
-          claim(key, i);
-          break;
-        }
-      } else if (key === "qty") {
-        if (has(h, "qty", "quantity", "shares", "units") && !has(h, "price", "value", "amount")) {
-          claim(key, i);
-          break;
-        }
-      } else if (key === "avgPrice") {
-        if (
-          has(h, "avg", "average", "buy", "purchase", "cost") &&
-          !has(h, "ltp", "last", "current", "market", "closing", "cmp") &&
-          (has(h, "price", "cost", "value") || h === "cost")
-        ) {
-          claim(key, i);
-          break;
-        }
-      } else if (key === "ltp") {
-        if (
-          has(h, "ltp", "last", "current", "market", "closing", "cmp", "price") &&
-          !has(h, "avg", "average", "buy", "purchase", "cost")
-        ) {
-          claim(key, i);
-          break;
-        }
-      } else if (key === "investedValue") {
-        if (has(h, "invested", "investment", "total cost", "cost value") && !has(h, "current", "market")) {
-          claim(key, i);
-          break;
-        }
-      } else if (key === "currentValue") {
-        if (has(h, "current value", "present value", "market value", "valuation")) {
-          claim(key, i);
-          break;
-        }
-      } else if (key === "sector") {
-        if (has(h, "sector", "industry", "segment", "asset class")) {
-          claim(key, i);
-          break;
-        }
-      } else if (key === "isin") {
-        if (has(h, "isin")) {
-          claim(key, i);
-          break;
-        }
-      }
-    }
-  }
-
-  return out;
-}
-
-function countAliasHits(headers: unknown[]): number {
-  const normalized = headers.map(normHeader).filter(Boolean);
-  if (normalized.length < 3) return 0;
-  let hits = 0;
-  for (const key of COLUMN_KEYS) {
-    if (HEADER_ALIASES[key].some((a) => normalized.includes(normHeader(a)))) hits++;
-  }
-  // substring fallback so "Avg. Buy Price" still scores
-  if (!hits) {
-    const joined = normalized.join(" ");
-    if (/symbol|scrip|company/.test(joined) && /qty|quantity|shares/.test(joined)) hits = 3;
-  }
-  return hits;
-}
-
-function findUniversalHeaderRow(rows: unknown[][]): { index: number; hits: number } {
-  let best = { index: -1, hits: 0 };
-  for (let i = 0; i < Math.min(rows.length, 60); i++) {
-    const hits = countAliasHits(rows[i]);
-    if (hits > best.hits) best = { index: i, hits };
-  }
-  if (best.hits >= 3) return best;
-
-  // Unknown vocabulary (e.g. "Instrument Name", "Units Held"): fall back to
-  // shape. A header row is mostly text, has at least three populated cells,
-  // and is followed by a row that is at least partly numeric. The model then
-  // resolves the meaning from the header text and value shapes.
-  const looksNumeric = (s: string) => /^[₹$]?[\d,.%-]+$/.test(s);
+function findShapeHeaderRow(rows: unknown[][]): { index: number } {
   let shapeBest = { index: -1, score: 0 };
-  for (let i = 0; i < Math.min(rows.length, 40); i++) {
-    const cells = rows[i].map(norm).filter(Boolean);
+  for (let i = 0; i < Math.min(rows.length - 1, 60); i++) {
+    const cells = (rows[i] ?? []).map(cleanCell).filter(Boolean);
     if (cells.length < 3) continue;
     const textCells = cells.filter((c) => !looksNumeric(c)).length;
     if (textCells < 2) continue;
-    const nextCells = (rows[i + 1] ?? []).map(norm).filter(Boolean);
+    const nextCells = (rows[i + 1] ?? []).map(cleanCell).filter(Boolean);
     if (nextCells.length < 2) continue;
     const numericNext = nextCells.filter(looksNumeric).length;
     if (numericNext === 0) continue;
     const score = textCells * 10 + Math.min(numericNext, 5);
     if (score > shapeBest.score) shapeBest = { index: i, score };
   }
-  return shapeBest.index >= 0 ? { index: shapeBest.index, hits: 1 } : best;
+  return { index: shapeBest.index };
 }
 
 /* ------------------------------------------------ model column inference */
 
 const ColumnMapSchema = z.object({
   symbol: z.number().int().min(0).max(500),
-  qty: z.number().int().min(0).max(500),
+  qty: z.number().int().min(0).max(500).nullable(),
   avgPrice: z.number().int().min(0).max(500).nullable(),
   ltp: z.number().int().min(0).max(500).nullable(),
   investedValue: z.number().int().min(0).max(500).nullable(),
@@ -466,13 +464,17 @@ Rules:
 Return JSON only: {"symbol":0,"qty":2,"avgPrice":3,"ltp":4,"investedValue":null,"currentValue":null,"sector":5,"isin":null,"confidence":0.9,"reason":"..."}`;
 
 /**
- * Privacy-safe sample: the header row verbatim, then two rows reduced to cell
- * shape only. No names, IDs, emails or amounts leave the server.
+ * Privacy-safe sample: the header row verbatim, then two data rows reduced to
+ * cell shape only. No names, IDs, emails or amounts leave the server.
  */
-function shapeRows(rows: unknown[][], headerIdx: number): { header: string[]; shapes: string[][] } {
-  const header = rows[headerIdx].map((c) => norm(c).slice(0, 60));
-  const shapes = rows.slice(headerIdx + 1, headerIdx + 3).map((row) =>
-    header.map((_, i) => {
+function shapeRows(rows: unknown[][], dataStartIdx: number, headers: string[]): string[][] {
+  const sampleRows: unknown[][] = [];
+  for (let r = dataStartIdx; r < rows.length && sampleRows.length < 2; r++) {
+    const row = rows[r] ?? [];
+    if (row.some((c) => cleanCell(c) !== "")) sampleRows.push(row);
+  }
+  return sampleRows.map((row) =>
+    headers.map((_, i) => {
       const v = row[i];
       if (v === null || v === undefined || norm(v) === "") return "empty";
       if (typeof v === "number") return Number.isInteger(v) ? "integer" : "decimal";
@@ -481,14 +483,20 @@ function shapeRows(rows: unknown[][], headerIdx: number): { header: string[]; sh
       return `text(${Math.min(s.length, 40)})`;
     }),
   );
-  return { header, shapes };
 }
 
 async function inferColumnsWithModel(
   rows: unknown[][],
-  headerIdx: number,
-): Promise<{ mapping: Partial<Record<ColumnKey, number>>; confidence: number; reason: string; provider: string }> {
-  const { header, shapes } = shapeRows(rows, headerIdx);
+  dataStartIdx: number,
+  headers: string[],
+): Promise<{
+  mapping: Partial<Record<ColumnKey, number>>;
+  confidence: number;
+  reason: string;
+  provider: string;
+}> {
+  const header = headers.map((h) => h.slice(0, 60));
+  const shapes = shapeRows(rows, dataStartIdx, header);
   const user = `Header row (zero-based index -> header):
 ${header.map((h, i) => `${i}: ${h}`).join("\n")}
 
@@ -546,130 +554,256 @@ Return the JSON mapping.`;
 /* --------------------------------------------------------------- assembly */
 
 interface BuildOptions {
-  broker: "zerodha" | "generic";
+  broker: Broker;
   format: FileFormat;
   sheetName: string;
   rows: unknown[][];
   headerIdx: number;
+  dataStartIdx: number;
+  headers: string[];
   columns: Partial<Record<ColumnKey, number>>;
   mapping: Partial<Record<ColumnKey, string>>;
   mappingSource: MappingSource;
   autoMapped: boolean;
-  allowMissingIsin: boolean;
 }
 
 function buildPortfolio(opts: BuildOptions): ParsedPortfolio {
-  const { rows, headerIdx, columns, sheetName } = opts;
+  const { rows, headerIdx, dataStartIdx, columns, sheetName } = opts;
   const warnings: string[] = [];
 
   const cSymbol = columns.symbol;
+  const cIsin = columns.isin;
   const cQty = columns.qty;
   const cAvg = columns.avgPrice;
   const cLtp = columns.ltp;
   const cInvested = columns.investedValue;
   const cCurrent = columns.currentValue;
   const cSector = columns.sector;
-  const cIsin = columns.isin;
 
-  // Extra Zerodha columns that are not part of the core price/quantity mapping
-  // but are required by the FY26–27 tax engine.
-  const extraCols = buildColumns(rows[headerIdx] ?? []);
-  const cQtyLong = pick(extraCols, "quantity long term", "qty long term", "long term quantity");
-  const cReportedPnl = pick(extraCols, "unrealized p&l", "unrealised p&l");
-
-  if (cSymbol === undefined || cQty === undefined) {
+  const coreFields = [cSymbol, cIsin, cQty, cAvg, cLtp, cInvested, cCurrent, cSector].filter(
+    (v): v is number => v !== undefined,
+  );
+  if (cSymbol === undefined && cIsin === undefined) {
     throw new Error(
-      `Could not identify the symbol and quantity columns in "${sheetName}". ` +
-        `Detected headers: ${opts.mapping.symbol ?? "?"} / ${opts.mapping.qty ?? "?"}.`,
+      `Could not identify a symbol/company column in "${sheetName}". ` +
+        `Detected headers: ${opts.headers.filter(Boolean).slice(0, 12).join(", ") || "(none)"}.`,
     );
   }
-  const canPrice = (cAvg !== undefined && cLtp !== undefined) || (cInvested !== undefined && cCurrent !== undefined);
-  if (!canPrice) {
+  if (cAvg === undefined && cInvested === undefined) {
     throw new Error(
-      `Could not identify enough price columns in "${sheetName}". ` +
-        `Provide either average price + current price, or invested value + current value.`,
+      `Could not identify a cost/average-price column in "${sheetName}". ` +
+        `Add an Average Price or Invested Value column and try again.`,
     );
   }
-  if (!opts.allowMissingIsin && cIsin === undefined) {
-    throw new Error(`"${sheetName}" is missing an ISIN column.`);
+  if (
+    cQty === undefined &&
+    !(cAvg !== undefined && cInvested !== undefined) &&
+    !(cLtp !== undefined && cCurrent !== undefined)
+  ) {
+    throw new Error(`Could not identify a quantity column in "${sheetName}".`);
   }
 
-  const holdings: ParsedHolding[] = [];
-  const seen = new Set<string>();
+  const extras = matchExtraColumns(opts.headers);
+  const cQtyLong = extras.qtyLongTerm;
+  const cReportedPnl = extras.reportedPnl;
 
-  for (let r = headerIdx + 1; r < rows.length; r++) {
-    const row = rows[r];
-    const symbol = norm(row[cSymbol]).toUpperCase();
-    if (!symbol || /^(total|grand total|subtotal|portfolio total)$/i.test(symbol)) continue;
+  const bySymbol = new Map<string, ParsedHolding>();
+  const duplicateSymbols = new Set<string>();
+  const skipReasons: string[] = [];
+  let skipped = 0;
+  let missingCurrentWarned = false;
+  let derivedQtyWarned = false;
 
-    const qty = num(row[cQty]);
-    if (!Number.isFinite(qty) || qty === 0) continue;
+  const skip = (rowIdx: number, reason: string) => {
+    skipped++;
+    if (skipReasons.length < 4) skipReasons.push(`row ${rowIdx + 1}: ${reason}`);
+  };
 
-    let investedValue = cInvested !== undefined ? num(row[cInvested]) : 0;
-    let currentValue = cCurrent !== undefined ? num(row[cCurrent]) : 0;
-    let avgPrice = cAvg !== undefined ? num(row[cAvg]) : 0;
-    let ltp = cLtp !== undefined ? num(row[cLtp]) : 0;
+  const headerLabels = opts.headers.map(cleanCell);
+  const sectorHeader = cSector !== undefined ? normalizeHeader(headerLabels[cSector]) : "";
+  const sectorIsInstrumentType = /(?:instrument|asset)\s*type|asset\s*class|category|segment/.test(sectorHeader);
 
-    if (!avgPrice && investedValue > 0) avgPrice = investedValue / qty;
-    if (!ltp && currentValue > 0) ltp = currentValue / qty;
-    if (!investedValue) investedValue = round2(qty * avgPrice);
-    if (!currentValue) currentValue = round2(qty * ltp);
+  for (let r = dataStartIdx; r < rows.length; r++) {
+    const row = rows[r] ?? [];
+    if (!row.some((c) => cleanCell(c) !== "")) continue;
 
-    if (
-      !Number.isFinite(avgPrice) ||
-      !Number.isFinite(ltp) ||
-      !Number.isFinite(investedValue) ||
-      !Number.isFinite(currentValue) ||
-      avgPrice < 0 ||
-      ltp < 0
-    ) {
-      throw new Error(`Non-finite price on ${sheetName} row ${r + 1} for ${symbol}.`);
+    const rawSymbol = cSymbol !== undefined ? cleanCell(row[cSymbol]) : "";
+    const rawIsin = cIsin !== undefined ? cleanCell(row[cIsin]).toUpperCase().replace(/\s+/g, "") : "";
+    const symbol = cleanSymbol(rawSymbol || rawIsin);
+    if (!symbol) {
+      // Ignore text-only banners/notes silently; flag a row that has numbers
+      // but no usable symbol.
+      if (row.filter((c) => cleanCell(c) !== "").length >= 3 && row.some((c) => looksNumeric(c))) {
+        skip(r, "missing symbol/company name");
+      }
+      continue;
+    }
+    if (isSummaryLabel(symbol)) continue;
+
+    const hasAnyNumber = row.some((c) => looksNumeric(c));
+    if (!hasAnyNumber) continue;
+
+    let qty = cQty !== undefined ? parseNum(row[cQty]) : null;
+    let avgPrice = cAvg !== undefined ? parseNum(row[cAvg]) : null;
+    let ltp = cLtp !== undefined ? parseNum(row[cLtp]) : null;
+    let investedValue = cInvested !== undefined ? parseNum(row[cInvested]) : null;
+    let currentValue = cCurrent !== undefined ? parseNum(row[cCurrent]) : null;
+
+    if (avgPrice !== null && avgPrice < 0) avgPrice = null;
+    if (ltp !== null && ltp < 0) ltp = null;
+    if (investedValue !== null && investedValue < 0) investedValue = null;
+    if (currentValue !== null && currentValue < 0) currentValue = null;
+
+    const rawQtyText = cQty !== undefined ? cleanCell(row[cQty]) : "";
+    if (cQty !== undefined && qty !== null && qty <= 0) continue; // explicitly closed/sold row
+
+    if (qty === null || qty <= 0) {
+      const before = qty;
+      if (avgPrice !== null && avgPrice > 0 && investedValue !== null && investedValue > 0) {
+        qty = investedValue / avgPrice;
+      } else if (ltp !== null && ltp > 0 && currentValue !== null && currentValue > 0) {
+        qty = currentValue / ltp;
+      }
+      if (qty !== null && qty > 0) {
+        if (!derivedQtyWarned) {
+          derivedQtyWarned = true;
+          warnings.push("Quantity was derived from value ÷ price for rows where the quantity cell was blank.");
+        }
+      } else {
+        if (rawQtyText && before === null) skip(r, `invalid quantity "${rawQtyText.slice(0, 20)}"`);
+        else if (before !== null && before < 0) skip(r, "non-positive quantity");
+        continue;
+      }
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      skip(r, "non-positive quantity");
+      continue;
     }
 
-    const pnl = round2(currentValue - investedValue);
-    const pnlPct = investedValue > 0 ? round2((pnl / investedValue) * 100) : 0;
-    const rawSector = cSector !== undefined ? norm(row[cSector]) : "";
-    const sector = (rawSector || "UNCLASSIFIED").toUpperCase();
-    const isin = cIsin !== undefined ? norm(row[cIsin]) : "";
-    const isEtf =
-      sector === "ETF" ||
-      /ETF|BEES/i.test(sector) ||
-      /ETF|BEES/.test(symbol);
+    // Cost basis: derive the missing side from qty × price.
+    if (avgPrice !== null && investedValue === null) investedValue = qty * avgPrice;
+    if (investedValue !== null && avgPrice === null) avgPrice = investedValue / qty;
+    if (investedValue === 0 && avgPrice !== null && avgPrice > 0) investedValue = qty * avgPrice;
+    if (avgPrice === 0 && investedValue !== null && investedValue > 0) avgPrice = investedValue / qty;
+    if (avgPrice === null || investedValue === null || !Number.isFinite(avgPrice) || !Number.isFinite(investedValue)) {
+      skip(r, "missing cost basis");
+      continue;
+    }
 
-    const candidate = {
+    // Current side: derive from current value/price; if the broker file carries
+    // only a cost column, fall back to cost and let live/EOD repricing replace it.
+    if (ltp !== null && currentValue === null) currentValue = qty * ltp;
+    if (currentValue !== null && ltp === null) ltp = currentValue / qty;
+    if (currentValue === 0 && ltp !== null && ltp > 0) currentValue = qty * ltp;
+    if (ltp === 0 && currentValue !== null && currentValue > 0) ltp = currentValue / qty;
+    if (ltp === null || currentValue === null || !Number.isFinite(ltp) || !Number.isFinite(currentValue)) {
+      ltp = avgPrice;
+      currentValue = investedValue;
+      if (!missingCurrentWarned) {
+        missingCurrentWarned = true;
+        warnings.push(
+          "No current price/value column found; cost basis is shown until a live or end-of-day quote is applied.",
+        );
+      }
+    }
+
+    const roundedInvested = round2(investedValue);
+    const roundedCurrent = round2(currentValue);
+    const roundedAvg = round2(avgPrice);
+    const roundedLtp = round2(ltp);
+    const pnl = round2(roundedCurrent - roundedInvested);
+    const pnlPct = roundedInvested > 0 ? round2((pnl / roundedInvested) * 100) : 0;
+
+    const rawSector = cSector !== undefined ? cleanCell(row[cSector]) : "";
+    const sectorText = /^(?:-|—|–|na|n\/a|nil)$/i.test(rawSector) ? "" : rawSector;
+    const sector = sectorIsInstrumentType
+      ? /etf|exchange traded/i.test(sectorText)
+        ? "ETF"
+        : "UNCLASSIFIED"
+      : (sectorText || "UNCLASSIFIED").toUpperCase();
+    const isin = isValidIsin(rawIsin) ? rawIsin : "";
+    const isEtf = sector === "ETF" || /ETF|BEES/i.test(sector) || /ETF|BEES/i.test(symbol);
+
+    const qtyLongTermRaw = cQtyLong !== undefined ? parseNum(row[cQtyLong]) : null;
+    const reportedPnlRaw = cReportedPnl !== undefined ? parseNum(row[cReportedPnl]) : null;
+
+    const baseCandidate: Record<string, unknown> = {
       symbol,
       isin,
       sector,
-      qty,
-      avgPrice: round2(avgPrice),
-      ltp: round2(ltp),
-      investedValue: round2(investedValue),
-      currentValue: round2(currentValue),
+      qty: roundQty(qty),
+      avgPrice: roundedAvg,
+      ltp: roundedLtp,
+      investedValue: roundedInvested,
+      currentValue: roundedCurrent,
       pnl,
       pnlPct,
       isEtf,
-      ...(cQtyLong !== undefined ? { qtyLongTerm: Math.max(0, num(row[cQtyLong])) } : {}),
-      ...(cReportedPnl !== undefined ? { reportedPnl: num(row[cReportedPnl]) } : {}),
+      ...(qtyLongTermRaw !== null ? { qtyLongTerm: Math.max(0, qtyLongTermRaw) } : {}),
+      ...(reportedPnlRaw !== null ? { reportedPnl: reportedPnlRaw } : {}),
     };
-
-    const parsed = HoldingSchema.safeParse(candidate);
-    if (!parsed.success) {
-      const reason = parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ");
-      throw new Error(`Invalid holding on ${sheetName} row ${r + 1} (${symbol}): ${reason}`);
-    }
-    if (seen.has(parsed.data.symbol)) {
-      warnings.push(`Duplicate symbol ${parsed.data.symbol} on row ${r + 1} was ignored.`);
+    const parsedRow = HoldingSchema.safeParse(baseCandidate);
+    if (!parsedRow.success) {
+      skip(r, parsedRow.error.issues[0]?.message ?? "invalid holding values");
       continue;
     }
-    seen.add(parsed.data.symbol);
-    holdings.push(parsed.data);
+
+    const existing = bySymbol.get(symbol);
+    if (existing) {
+      const combinedQty = roundQty(existing.qty + parsedRow.data.qty);
+      const combinedInvested = round2(existing.investedValue + parsedRow.data.investedValue);
+      const combinedCurrent = round2(existing.currentValue + parsedRow.data.currentValue);
+      const combinedPnl = round2(combinedCurrent - combinedInvested);
+      const merged = withOptional({
+        symbol,
+        isin: existing.isin || parsedRow.data.isin,
+        sector: existing.sector === "UNCLASSIFIED" ? parsedRow.data.sector : existing.sector,
+        qty: combinedQty,
+        avgPrice: combinedQty > 0 ? round2(combinedInvested / combinedQty) : 0,
+        ltp: combinedQty > 0 ? round2(combinedCurrent / combinedQty) : 0,
+        investedValue: combinedInvested,
+        currentValue: combinedCurrent,
+        pnl: combinedPnl,
+        pnlPct: combinedInvested > 0 ? round2((combinedPnl / combinedInvested) * 100) : 0,
+        isEtf: existing.isEtf || parsedRow.data.isEtf,
+        qtyLongTerm: cQtyLong !== undefined ? (existing.qtyLongTerm ?? 0) + (parsedRow.data.qtyLongTerm ?? 0) : undefined,
+        reportedPnl: cReportedPnl !== undefined ? (existing.reportedPnl ?? 0) + (parsedRow.data.reportedPnl ?? 0) : undefined,
+      });
+      const mergedCheck = HoldingSchema.safeParse(merged);
+      if (mergedCheck.success) {
+        bySymbol.set(symbol, mergedCheck.data);
+        duplicateSymbols.add(symbol);
+      } else {
+        skip(r, "duplicate row produced invalid totals");
+      }
+      continue;
+    }
+
+    bySymbol.set(symbol, parsedRow.data);
   }
 
-  if (holdings.length === 0) {
-    throw new Error(`"${sheetName}" looked like a holdings table but contained no usable holding rows.`);
+  if (bySymbol.size === 0) {
+    const detail = skipReasons.length > 0 ? ` ${skipReasons.join("; ")}.` : "";
+    throw new Error(`"${sheetName}" looked like a holdings table but had no usable holding rows.${detail}`);
   }
 
-  const validated = HoldingsSchema.parse(holdings);
+  if (skipped > 0) {
+    warnings.push(
+      `Skipped ${skipped} unusable row${skipped === 1 ? "" : "s"} (${skipReasons.join("; ")}${
+        skipped > skipReasons.length ? "; …" : ""
+      }).`,
+    );
+  }
+  if (duplicateSymbols.size > 0) {
+    const names = [...duplicateSymbols].slice(0, 5).join(", ");
+    warnings.push(
+      `Combined duplicate rows for ${duplicateSymbols.size} symbol${duplicateSymbols.size === 1 ? "" : "s"} (${names}${
+        duplicateSymbols.size > 5 ? ", …" : ""
+      }).`,
+    );
+  }
+
+  const validated = HoldingsSchema.parse([...bySymbol.values()]);
   const summary = readBrokerSummary(rows, headerIdx);
   const identity = readStatementIdentity(rows, headerIdx);
   const current = round2(validated.reduce((s, h) => s + h.currentValue, 0));
@@ -680,7 +814,8 @@ function buildPortfolio(opts: BuildOptions): ParsedPortfolio {
     );
   }
 
-  return {
+  const portfolio: ParsedPortfolio = {
+    schemaVersion: CANONICAL_PORTFOLIO_VERSION,
     holdings: validated,
     meta: {
       broker: opts.broker,
@@ -688,7 +823,7 @@ function buildPortfolio(opts: BuildOptions): ParsedPortfolio {
       sheetName,
       rowCount: validated.length,
       brokerSummary: summary,
-      headers: rows[headerIdx].map((c) => norm(c)).filter(Boolean),
+      headers: headerLabels.filter(Boolean),
       mapping: opts.mapping,
       mappingSource: opts.mappingSource,
       autoMapped: opts.autoMapped,
@@ -697,6 +832,7 @@ function buildPortfolio(opts: BuildOptions): ParsedPortfolio {
       warnings,
     },
   };
+  return portfolio;
 }
 
 /* --------------------------------------------------------------- Zerodha */
@@ -727,9 +863,14 @@ export function parseZerodhaFile(buffer: ArrayBuffer | Buffer): ParsedPortfolio 
 
   for (const sheetName of candidates) {
     const rows = sheetToRows(workbook, sheetName);
-    const headerIdx = findHeaderRow(rows);
+    const headerIdx = rows.findIndex((row, i) => {
+      if (i > 80) return false;
+      const cells = (row ?? []).map((c) => norm(c).toLowerCase());
+      return cells.includes("symbol") && cells.includes("isin");
+    });
     if (headerIdx === -1) continue;
 
+    const headerLabels = (rows[headerIdx] ?? []).map(cleanCell);
     const cols = buildColumns(rows[headerIdx]);
     const cSymbol = pick(cols, "symbol");
     const cIsin = pick(cols, "isin");
@@ -744,20 +885,22 @@ export function parseZerodhaFile(buffer: ArrayBuffer | Buffer): ParsedPortfolio 
     }
 
     const mapping: Partial<Record<ColumnKey, string>> = {
-      symbol: norm(rows[headerIdx][cSymbol]),
-      isin: norm(rows[headerIdx][cIsin]),
-      qty: norm(rows[headerIdx][cQty]),
-      avgPrice: norm(rows[headerIdx][cAvg]),
-      ltp: norm(rows[headerIdx][cLtp]),
+      symbol: headerLabels[cSymbol],
+      isin: headerLabels[cIsin],
+      qty: headerLabels[cQty],
+      avgPrice: headerLabels[cAvg],
+      ltp: headerLabels[cLtp],
     };
-    if (cSector !== undefined) mapping.sector = norm(rows[headerIdx][cSector]);
+    if (cSector !== undefined) mapping.sector = headerLabels[cSector];
 
-    return buildPortfolio({
+    const portfolio = buildPortfolio({
       broker: "zerodha",
       format: "xlsx",
       sheetName,
       rows,
       headerIdx,
+      dataStartIdx: headerIdx + 1,
+      headers: headerLabels,
       columns: {
         symbol: cSymbol,
         isin: cIsin,
@@ -769,9 +912,9 @@ export function parseZerodhaFile(buffer: ArrayBuffer | Buffer): ParsedPortfolio 
       mapping,
       mappingSource: "zerodha",
       autoMapped: false,
-      // The exact Zerodha path already checked ISIN above.
-      allowMissingIsin: true,
     });
+    if (warnings.length > 0) portfolio.meta.warnings.unshift(...warnings);
+    return portfolio;
   }
 
   throw new Error(
@@ -790,57 +933,119 @@ export interface ParsePortfolioOptions {
   mapping?: Partial<Record<ColumnKey, string>>;
 }
 
+function detectFormat(buffer: ArrayBuffer | Buffer, filename?: string): FileFormat {
+  const bytes = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
+  const ext = filename?.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
+  const isZip =
+    bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && [0x03, 0x05, 0x07].includes(bytes[2]);
+  if (isZip) return ext === "ods" ? "ods" : "xlsx";
+  const isOle =
+    bytes.length >= 4 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+  if (isOle) return "xls";
+  if (ext === "csv") return "csv";
+  if (ext === "xlsx" || ext === "xls" || ext === "ods") {
+    // A text file with an Excel extension is treated as CSV rather than failing.
+    const sample = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(0, 512));
+    return sample.includes("\u0000") ? ext : "csv";
+  }
+  return "csv";
+}
+
+function detectDelimiter(text: string): string {
+  const line = text.split(/\r?\n/).find((l) => l.trim()) ?? "";
+  const counts: Array<[string, number]> = [[",", 0], ["\t", 0], [";", 0], ["|", 0]];
+  let quoted = false;
+  for (const ch of line) {
+    if (ch === '"') {
+      quoted = !quoted;
+      continue;
+    }
+    if (quoted) continue;
+    const hit = counts.find(([d]) => d === ch);
+    if (hit) hit[1]++;
+  }
+  counts.sort((a, b) => b[1] - a[1]);
+  return counts[0][1] > 0 ? counts[0][0] : ",";
+}
+
 function readWorkbook(buffer: ArrayBuffer | Buffer, format: FileFormat): XLSX.WorkBook {
   if (format === "csv") {
-    const raw = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
-    const text = new TextDecoder("utf-8").decode(raw).replace(/^\ufeff/, "");
+    const bytes = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
+    const text = new TextDecoder("utf-8").decode(bytes).replace(/^\ufeff/, "");
     if (!text.trim()) throw new Error("The uploaded CSV is empty.");
-    return XLSX.read(text, { type: "string", raw: true });
+    try {
+      return XLSX.read(text, { type: "string", raw: true, FS: detectDelimiter(text) });
+    } catch {
+      throw new Error("This CSV could not be read. Export it again as UTF-8 CSV and retry.");
+    }
   }
   const data = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
   try {
     return XLSX.read(data, { type: "array" });
   } catch {
-    throw new Error("This file is not a readable .xlsx workbook. Export it again or send a CSV.");
+    // Wrong extension on a plain text file (e.g. CSV renamed .xlsx) still works.
+    const sample = new TextDecoder("utf-8", { fatal: false }).decode(data.slice(0, 512));
+    if (!sample.includes("\u0000")) {
+      const text = new TextDecoder("utf-8").decode(data).replace(/^\ufeff/, "");
+      if (text.trim()) {
+        return XLSX.read(text, { type: "string", raw: true, FS: detectDelimiter(text) });
+      }
+    }
+    throw new Error(
+      "This file is not a readable workbook. Export it again as .xlsx, .xls, .ods or .csv and retry.",
+    );
   }
 }
 
-function detectFormat(buffer: ArrayBuffer | Buffer, filename?: string): FileFormat {
-  if (filename && /\.csv$/i.test(filename)) return "csv";
-  if (filename && /\.xlsx$/i.test(filename)) return "xlsx";
-  const bytes = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
-  return bytes.length > 1 && bytes[0] === 0x50 && bytes[1] === 0x4b ? "xlsx" : "csv";
+function sheetPriority(name: string, requested?: string): number {
+  if (requested && name === requested) return 1000;
+  if (/mutual|fund|\bmf\b|\bsip\b/i.test(name)) return -500;
+  if (/transaction|order|ledger|tax|\bpnl\b|summary|gtt|charge/i.test(name)) return -300;
+  if (/equity|holding|demat|stock|portfolio|combined/i.test(name)) return 100;
+  return 0;
 }
 
 function columnsFromMapping(
   headers: unknown[],
   override: Partial<Record<ColumnKey, string>>,
 ): { columns: Partial<Record<ColumnKey, number>>; used: Partial<Record<ColumnKey, string>> } {
-  const normalized = headers.map(normHeader);
+  const normalized = headers.map(normalizeHeader);
   const columns: Partial<Record<ColumnKey, number>> = {};
   const used: Partial<Record<ColumnKey, string>> = {};
-  for (const key of COLUMN_KEYS) {
+  for (const key of HOLDING_COLUMN_KEYS) {
     const wanted = override[key];
     if (!wanted) continue;
-    const idx = normalized.indexOf(normHeader(wanted));
+    const idx = normalized.indexOf(normalizeHeader(wanted));
     if (idx >= 0) {
       columns[key] = idx;
-      used[key] = norm(headers[idx]);
+      used[key] = cleanCell(headers[idx]);
     }
   }
   return { columns, used };
 }
 
+interface UniversalCandidate {
+  sheetName: string;
+  rows: unknown[][];
+  headerIdx: number;
+  dataStartIdx: number;
+  headers: string[];
+  columns: Partial<Record<ColumnKey, number>>;
+  mapping: Partial<Record<ColumnKey, string>>;
+  score: number;
+  sheetPriority: number;
+}
+
 /**
- * Universal entry point. Keeps the Zerodha fast path, then falls back to alias
- * matching and finally to a privacy-safe model inference.
+ * Universal entry point. Keeps the Zerodha fast path, then maps any broker's
+ * xlsx/xls/ods/csv export into the canonical portfolio template.
  */
 export async function parsePortfolioFile(
   buffer: ArrayBuffer | Buffer,
   opts: ParsePortfolioOptions = {},
 ): Promise<ParsedPortfolio> {
   const format = detectFormat(buffer, opts.filename);
-  const isManual = opts.mapping && Object.keys(opts.mapping).length > 0;
+  const isManual = Boolean(opts.mapping && Object.keys(opts.mapping).length > 0);
 
   // Fast path: exact Zerodha layout, only when the user has not overridden it.
   if (!isManual && format === "xlsx") {
@@ -852,122 +1057,138 @@ export async function parsePortfolioFile(
   }
 
   const workbook = readWorkbook(buffer, format);
-  const sheetNames = opts.sheet && workbook.SheetNames.includes(opts.sheet)
-    ? [opts.sheet, ...workbook.SheetNames.filter((n) => n !== opts.sheet)]
-    : workbook.SheetNames;
+  if (workbook.SheetNames.length === 0) {
+    throw new Error("The file contains no readable sheets.");
+  }
 
-  let best: {
-    sheetName: string;
-    rows: unknown[][];
-    headerIdx: number;
-    columns: Partial<Record<ColumnKey, number>>;
-    mapping: Partial<Record<ColumnKey, string>>;
-    source: MappingSource;
-    confidence?: number;
-    reason?: string;
-  } | null = null;
+  const sheetNames = workbook.SheetNames.map((name) => ({
+    name,
+    priority: sheetPriority(name, opts.sheet),
+  }))
+    .sort((a, b) => b.priority - a.priority)
+    .map((s) => s.name);
 
+  const candidates: UniversalCandidate[] = [];
   for (const sheetName of sheetNames) {
     const rows = sheetToRows(workbook, sheetName);
-    if (rows.length === 0) continue;
+    if (rows.length < 2) continue;
 
-    const header =
-      isManual && opts.mapping
-        ? (() => {
-            const guessed = findUniversalHeaderRow(rows);
-            return guessed.index >= 0 ? guessed : { index: -1, hits: 0 };
-          })()
-        : findUniversalHeaderRow(rows);
-    if (header.index === -1 || header.hits < 1) continue;
+    const found = findHeaderCandidate(rows);
+    if (found) {
+      candidates.push({
+        sheetName,
+        rows,
+        headerIdx: found.headerIdx,
+        dataStartIdx: found.dataStartIdx,
+        headers: found.headers,
+        columns: found.columns,
+        mapping: found.mapping,
+        score: found.score,
+        sheetPriority: sheetPriority(sheetName, opts.sheet),
+      });
+      continue;
+    }
 
-    const mapped = matchColumns(rows[header.index]);
-    const columns: Partial<Record<ColumnKey, number>> = {};
-    const mapping: Partial<Record<ColumnKey, string>> = {};
-    for (const key of COLUMN_KEYS) {
-      const hit = mapped[key];
-      if (hit) {
-        columns[key] = hit.index;
-        mapping[key] = hit.header;
+    const shape = findShapeHeaderRow(rows);
+    if (shape.index >= 0) {
+      const headers = (rows[shape.index] ?? []).map(cleanCell);
+      candidates.push({
+        sheetName,
+        rows,
+        headerIdx: shape.index,
+        dataStartIdx: shape.index + 1,
+        headers,
+        columns: {},
+        mapping: {},
+        score: 1,
+        sheetPriority: sheetPriority(sheetName, opts.sheet),
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    throw new Error(
+      "Could not find a holdings table in this file. Upload a broker holdings export " +
+        "(.xlsx, .xls, .ods or .csv) with columns like Stock Name/Symbol, Quantity and Average Price.",
+    );
+  }
+
+  candidates.sort((a, b) => b.sheetPriority + b.score - (a.sheetPriority + a.score));
+  const best = candidates[0];
+
+  let columns = { ...best.columns };
+  let mapping = { ...best.mapping };
+  let source: MappingSource = "alias";
+  let confidence: number | undefined;
+  let reason: string | undefined;
+
+  if (isManual && opts.mapping) {
+    const override = columnsFromMapping(best.headers, opts.mapping);
+    columns = override.columns;
+    mapping = override.used;
+    source = "manual";
+  } else {
+    const missingCurrent = columns.ltp === undefined && columns.currentValue === undefined;
+    // Model inference is only needed when the aliases cannot supply the core
+    // shape (symbol, cost and quantity/derived quantity) or any current-price
+    // column at all.
+    if (!hasCoreColumns(columns) || missingCurrent) try {
+      const inferred = await inferColumnsWithModel(best.rows, best.dataStartIdx, best.headers);
+      const taken = new Set(Object.values(columns).filter((v): v is number => typeof v === "number"));
+      let contributed = false;
+      for (const [key, idx] of Object.entries(inferred.mapping) as Array<[ColumnKey, number]>) {
+        if (taken.has(idx)) continue;
+        columns[key] = idx;
+        taken.add(idx);
+        mapping[key] = cleanCell(best.headers[idx] ?? "");
+        contributed = true;
       }
-    }
-
-    let source: MappingSource = "alias";
-    if (isManual && opts.mapping) {
-      const override = columnsFromMapping(rows[header.index], opts.mapping);
-      Object.assign(columns, override.columns);
-      Object.assign(mapping, override.used);
-      source = "manual";
-    }
-
-    const needsModel =
-      !isManual &&
-      (columns.symbol === undefined ||
-        columns.qty === undefined ||
-        !(
-          (columns.avgPrice !== undefined && columns.ltp !== undefined) ||
-          (columns.investedValue !== undefined && columns.currentValue !== undefined)
-        ));
-
-    let confidence: number | undefined;
-    let reason: string | undefined;
-    if (needsModel) {
-      try {
-        const inferred = await inferColumnsWithModel(rows, header.index);
-        const taken = new Set(
-          Object.values(columns).filter((v): v is number => typeof v === "number"),
-        );
-        for (const [key, idx] of Object.entries(inferred.mapping) as Array<[ColumnKey, number]>) {
-          if (taken.has(idx)) continue;
-          columns[key] = idx;
-          taken.add(idx);
-          mapping[key] = norm(rows[header.index][idx]);
-        }
+      if (contributed) {
         source = "model";
         confidence = inferred.confidence;
         reason = inferred.reason;
-      } catch {
-        // Leave columns as-is; the assembly step will report what is missing.
       }
+    } catch {
+      // Leave columns as-is; buildPortfolio reports exactly what is missing.
     }
-
-    const candidate = { sheetName, rows, headerIdx: header.index, columns, mapping, source, confidence, reason };
-    if (!best || Object.keys(candidate.columns).length > Object.keys(best.columns).length) best = candidate;
-    if (candidate.columns.symbol !== undefined && candidate.columns.qty !== undefined) break;
   }
 
-  if (!best) {
-    throw new Error(
-      "Could not find a holdings table in this file. Expected a header row with columns like " +
-        "Symbol, Quantity, Average Price and Current Price (xlsx or csv).",
-    );
-  }
+  const detected = detectBroker(best.headers, { filename: opts.filename, sheetName: best.sheetName });
+  const broker = detected.broker;
+  if (source === "alias" && broker !== "generic") source = "broker";
+  const hasCurrentColumns = columns.ltp !== undefined || columns.currentValue !== undefined;
+  const autoMapped = (source === "alias" || source === "model") && hasCurrentColumns;
+
+  const displaySheet =
+    format === "csv"
+      ? opts.filename?.split(/[\\/]/).pop() || "CSV"
+      : best.sheetName;
 
   const portfolio = buildPortfolio({
-    broker: "generic",
+    broker,
     format,
-    sheetName:
-      format === "csv"
-        ? (opts.filename ?? "CSV").split(/[\\/]/).pop() || "CSV"
-        : best.sheetName,
+    sheetName: displaySheet,
     rows: best.rows,
     headerIdx: best.headerIdx,
-    columns: best.columns,
-    mapping: best.mapping,
-    mappingSource: best.source,
-    autoMapped: best.source !== "manual",
-    allowMissingIsin: true,
+    dataStartIdx: best.dataStartIdx,
+    headers: best.headers,
+    columns,
+    mapping,
+    mappingSource: source,
+    autoMapped,
   });
 
-  if (best.source === "model") {
+  if (source === "model") {
     portfolio.meta.warnings.push(
-      `Columns were inferred by the model (confidence ${(best.confidence ?? 0).toFixed(2)}): ${
-        (best.reason ?? "no reason given").replace(/\.+$/, "")
+      `Columns were inferred by the model (confidence ${(confidence ?? 0).toFixed(2)}): ${
+        (reason ?? "no reason given").replace(/\.+$/, "")
       }. Confirm the mapping before relying on the numbers.`,
     );
-  }
-  if (best.source === "alias") {
+  } else if (source === "alias") {
     portfolio.meta.warnings.push("Columns were auto-mapped from the header names. Confirm the mapping below.");
   }
 
+  assertCanonicalPortfolio(portfolio);
   return portfolio;
 }
+

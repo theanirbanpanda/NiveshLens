@@ -86,16 +86,6 @@ export async function POST(request: Request) {
   if (file.size > MAX_BYTES) {
     return NextResponse.json({ error: "File is larger than 4 MB." }, { status: 413 });
   }
-  if (!/\.(xlsx|csv)$/i.test(file.name)) {
-    return NextResponse.json(
-      {
-        error:
-          "NiveshLens reads .xlsx and .csv holdings files. Export your holdings from your broker and upload that file.",
-      },
-      { status: 415 },
-    );
-  }
-
   const controls = readControls(form);
   // The UI tags the bundled sample so the identity bar can label it as such.
   // Anything else is a user upload, and the server never trusts the client for

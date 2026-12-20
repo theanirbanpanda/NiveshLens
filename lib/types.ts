@@ -6,11 +6,35 @@
  * risk engine re-sums). Models never author a number that reaches the UI.
  */
 
-export type Broker = "zerodha" | "generic";
+export const BROKER_IDS = [
+  "zerodha",
+  "groww",
+  "dhan",
+  "indmoney",
+  "upstox",
+  "angelone",
+  "generic",
+] as const;
 
-export type FileFormat = "xlsx" | "csv";
+export type Broker = (typeof BROKER_IDS)[number];
 
-export type MappingSource = "zerodha" | "alias" | "model" | "manual";
+export type FileFormat = "xlsx" | "xls" | "ods" | "csv";
+
+export type MappingSource = "zerodha" | "broker" | "alias" | "model" | "manual";
+
+/** Logical columns the importer maps from any broker file into the canonical template. */
+export const HOLDING_COLUMN_KEYS = [
+  "symbol",
+  "isin",
+  "sector",
+  "qty",
+  "avgPrice",
+  "ltp",
+  "investedValue",
+  "currentValue",
+] as const;
+
+export type HoldingColumnKey = (typeof HOLDING_COLUMN_KEYS)[number];
 
 /** Exactly what Phase 1 specifies, Zod-validated at the parser boundary. */
 export interface ParsedHolding {
@@ -46,9 +70,7 @@ export interface HoldingsFileMeta {
   /** Header row as found in the file, for the Confirm Columns bar. */
   headers?: string[];
   /** Header name chosen for each logical column. */
-  mapping?: Partial<
-    Record<"symbol" | "isin" | "sector" | "qty" | "avgPrice" | "ltp", string>
-  >;
+  mapping?: Partial<Record<HoldingColumnKey, string>>;
   /** How the columns were resolved. "zerodha" is the exact layout fast path. */
   mappingSource: MappingSource;
   /**
@@ -71,7 +93,12 @@ export interface HoldingsFileMeta {
   warnings: string[];
 }
 
+/**
+ * Canonical in-memory portfolio document. Every import path (sample or any
+ * broker export) normalises into this shape before any risk/tax/ask logic runs.
+ */
 export interface ParsedPortfolio {
+  schemaVersion: 1;
   holdings: ParsedHolding[];
   meta: HoldingsFileMeta;
 }

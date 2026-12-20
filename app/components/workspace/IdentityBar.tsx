@@ -12,6 +12,16 @@ import { statementDateLabel } from "../format";
  * The old "13/14 ready" coverage counter and the "Reconciled" badge are gone:
  * indexing is now a quiet per-row action.
  */
+const BROKER_NAMES: Record<string, string> = {
+  zerodha: "Zerodha",
+  groww: "Groww",
+  dhan: "Dhan",
+  indmoney: "INDmoney",
+  upstox: "Upstox",
+  angelone: "Angel One",
+  generic: "Broker file",
+};
+
 export function IdentityBar({
   meta,
   reconciliation,
@@ -34,13 +44,12 @@ export function IdentityBar({
   return (
     <section aria-label="Statement details" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
       <span className="text-sub">
+        {BROKER_NAMES[meta.broker] ?? "Broker file"} {meta.format.toUpperCase()}
         {asOn ? (
           <>
-            As on <span className="money font-medium text-main">{asOn}</span>
+            {" "}· as on <span className="money font-medium text-main">{asOn}</span>
           </>
-        ) : (
-          "Holdings statement"
-        )}
+        ) : null}
       </span>
       <span className="text-dim" aria-hidden>
         ·

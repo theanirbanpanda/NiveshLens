@@ -6,7 +6,7 @@ AI portfolio risk checkup and citation-backed earnings radar for Indian retail i
 
 ## What it does
 
-1. **Portfolio checkup** — upload a Zerodha holdings `.xlsx` (or load the anonymised sample). The file is parsed in memory; nothing is stored. All rupee figures are deterministic arithmetic on the parsed quantities and prices.
+1. **Portfolio checkup** — upload a holdings export from Zerodha, Groww, Dhan, INDmoney, Upstox, Angel One or any other broker (`.xlsx`, `.xls`, `.ods`, `.csv`), or load the anonymised sample. The file is read into one canonical in-memory template; nothing is stored and a reload/exit clears it. All rupee figures are deterministic arithmetic on the parsed quantities and prices.
 2. **Concentration and stress** — sector weights, HHI band, single-stock/sector flags, and a 15% sector-drop stress test.
 3. **Earnings radar** — for tickers whose NSE earnings-call transcript is indexed, two agents (Growth and Risk) run in parallel over page-bounded chunks in Supabase pgvector. Every displayed bullet carries a verbatim quote and the page it came from.
 4. **Grounded Ask Box** — per-stock factual questions. An answer without a verified quote is withheld.
@@ -24,7 +24,17 @@ AI portfolio risk checkup and citation-backed earnings radar for Indian retail i
 - **Hard SEBI guardrail.** `lib/guardrail.ts` blocks buy/sell/hold/target-price/stop-loss intent before retrieval and redirects to factual output.
 - **Deterministic absence gate.** Before any answer call, `lib/agents.ts` checks whether the question's content words actually appear in the retrieved excerpts. If fewer than half do, it returns "Not found in the retrieved excerpts." instead of letting a model pattern-match an unrelated sentence.
 - **No mocked fallbacks.** `lib/llm.ts` tries `gemini-3.5-flash-lite` → Groq `openai/gpt-oss-120b` → OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free`, validating each hop with Zod. If all three fail, the API returns an honest error instead of an invented answer.
-- **Broker isolation.** Only `lib/parser.ts` knows the Zerodha layout.
+- **Broker isolation.** Only `lib/parser.ts` and `lib/portfolioAdapters.ts` read broker files. Every risk, tax, contagion and Ask path operates on the single canonical portfolio schema in `lib/portfolioSchema.ts`; raw broker rows never reach downstream logic.
+
+## Broker-agnostic import (in-memory canonical template)
+
+Every source — the bundled sample or any uploaded broker file — is normalised into the same `ParsedPortfolio` (`schemaVersion: 1`) before any maths runs:
+
+- **Holdings shape:** `symbol, isin, sector, qty, avgPrice, ltp, investedValue, currentValue, pnl, pnlPct, isEtf` (optional `qtyLongTerm`, `reportedPnl`), Zod-validated at the import boundary.
+- **Flexible source adapters:** `.xlsx`, `.xls`, `.ods` and `.csv`; broker-neutral header aliases plus broker detection for Zerodha, Groww, Dhan, INDmoney, Upstox and Angel One; handles title/summary rows, two-row grouped headers, ₹/comma/parentheses/Indian-unit numbers, footer totals, duplicate rows (aggregated), broken rows (skipped with warnings), missing quantity/price/value columns derived from the others, and legacy or mislabeled extensions.
+- **Opaque files:** if aliases cannot identify the columns, the UI's one-tap column confirmation or privacy-safe model inference (header names + value shapes only, no cell contents) maps them; unknown broker CSV/XLSX never needs a fixed layout.
+- **Company-name resolution:** ISIN wins, then NSE symbol, then cleaned company name against the instrument master.
+- **No persistence:** the canonical document exists only during the request and in browser workspace memory; there is no portfolio table or storage write, and clearing/reloading/session exit empties it. The sample is a real masked Kite file that enters the exact same pipeline.
 
 ## Stack
 
@@ -52,6 +62,7 @@ Public API routes are protected by DB-backed per-IP minute/day limits and shared
 | `npm run eval` | Runs the 27-case dataset (`evals/dataset.json`) and writes `evals/results.json` (served by `/evals`). |
 | `npm run eval:observatory` | Runs the 50-case gate (`evals/golden-50.json`), 3-arm retrieval and provider-isolated model ablations, the 30-probe red team (`evals/redteam-30.json`), kill criteria and the MAU calculator; writes `data/evals-latest.json` and appends `eval_snapshots`. |
 | `npm run test:features` | Deterministic Prompt 2 gate: contagion shock arithmetic, ETF bypass, quote drop, Reg-32 ±0.5%, T+3 estimate, overhang, promise classification, absence detection and FY26–27 tax math. |
+| `npm run test:imports` | Deterministic broker-import gate: canonical template across Zerodha sample, Groww/Dhan/INDmoney/generic files, grouped headers, legacy `.xls`, mislabeled CSV, duplicate/broken rows and manual mapping. |
 | `npm run test:hardening` | Prompt 1 hardening gate (indexes, verification, SEBI/IPI, latency). |
 | `npm run test:mcp` | Stateless MCP smoke test: initialize, `tools/list`, a real DB-backed tool call, bad-input/unknown-method handling and the optional Bearer guard. |
 | `npm run check:parser` | Parses the local fixture and prints the deterministic risk report. |
@@ -68,7 +79,7 @@ Daily prices apply `PRICE_RETENTION_DAYS` (default 90; `0` keeps everything). Th
 
 ## API
 
-- `POST /api/analyze-portfolio` — multipart `file` (`.xlsx`) → holdings + risk report + index coverage.
+- `POST /api/analyze-portfolio` — multipart `file` (`.xlsx`, `.xls`, `.ods`, `.csv`) → canonical holdings + risk report + index coverage. The file is processed in memory only and never stored.
 - `POST /api/stock-brief` — `{ ticker }` → verified Growth/Risk bullets, dropped-quote counts.
 - `POST /api/ask` — `{ ticker, question }` → grounded answer + verified citations.
 - `POST /api/ask-portfolio` — `{ question, holdings }` → cross-holding answer with an amber `Unverified` badge when the post-generation verifier flags a claim.

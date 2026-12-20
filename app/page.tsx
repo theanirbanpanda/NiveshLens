@@ -429,7 +429,7 @@ export default function HomePage() {
       <input
         ref={inputRef}
         type="file"
-        accept=".xlsx,.csv"
+        accept=".xlsx,.xls,.ods,.csv,.tsv,.txt"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -474,8 +474,9 @@ export default function HomePage() {
             >
               <p className="text-sm font-medium text-main">Drop a holdings file here</p>
               <p className="mx-auto mt-1.5 max-w-md text-[11px] leading-relaxed text-dim">
-                Zerodha .xlsx works immediately. Other broker exports get a one-tap column confirmation before the
-                maths runs. Filings are discovered and parsed automatically — you never upload a PDF.
+                Zerodha, Groww, Dhan, INDmoney, Upstox, Angel One or any other broker export — Excel, CSV or
+                generic columns — is mapped into one standard in-memory template. Files are never stored; reloading
+                or leaving clears the workspace. Filings are discovered automatically — you never upload a PDF.
               </p>
               <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-center">
                 <button
@@ -483,7 +484,7 @@ export default function HomePage() {
                   disabled={busy}
                   className="btn-ghost min-h-11 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2.5 text-sm font-medium disabled:opacity-50"
                 >
-                  {busy ? "Reading…" : "Upload Holdings (.xlsx / .csv)"}
+                  {busy ? "Reading…" : "Upload Holdings (.xlsx / .xls / .csv / .ods)"}
                 </button>
                 <button
                   onClick={() => void loadSample()}
@@ -755,8 +756,8 @@ function ConfirmColumns({
         <div className="min-w-0">
           <p className="text-sm font-semibold text-[var(--amber-text)]">Confirm columns to see the risk report</p>
           <p className="mt-1 break-words text-xs leading-relaxed text-sub">
-            Read <span className="money">{data.meta.rowCount}</span> holdings from “{data.meta.sheetName}”. This
-            is not a Zerodha export, so columns were auto-mapped — check them before trusting the numbers.
+            Read <span className="money">{data.meta.rowCount}</span> holdings from “{data.meta.sheetName}”. The
+            columns were mapped into the standard template — check them before trusting the numbers.
           </p>
         </div>
         <button

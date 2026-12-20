@@ -28,3 +28,6 @@ jobs:
 
       - name: Deterministic feature gate
         run: npm run test:features
+
+      - name: Portfolio import gate
+        run: npm run test:imports
