@@ -245,21 +245,112 @@ function sectorValues(holdings: PortfolioHolding[]): Array<[string, number]> {
   return [...sectors.entries()].sort((a, b) => b[1] - a[1]);
 }
 
-/** Finds a holding named in a free-form question (ticker or company-name prefix). */
-function findHoldingInQuestion(q: string, holdings: PortfolioHolding[]): PortfolioHolding | null {
+const MATCH_STOPWORDS = new Set(
+  (
+    "vs versus compare comparing comparison diff difference between or and which what how is are was were " +
+    "the a an of in on for to my our we you your i me stock stocks share shares holding holdings portfolio " +
+    "company companies limited ltd about tell show list top biggest largest smallest better best worse worst " +
+    "bigger larger smaller more less higher lower should buy sell hold invest invested investment value worth " +
+    "price return returns performance sector industry have has own owns do does did can could would please " +
+    "give explain mean meaning in of with from by as at this that these those it its their them there"
+  ).split(/\s+/),
+);
+
+function editDistance(a: string, b: string): number {
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const temp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = temp;
+    }
+  }
+  return dp[b.length];
+}
+
+function matchTokens(q: string): string[] {
   const spaced = q.replace(/[^a-z0-9&]+/g, " ").trim();
-  const words = new Set(spaced.split(/\s+/).filter(Boolean));
+  return [
+    ...new Set(
+      spaced
+        .split(/\s+/)
+        .filter((t) => t.length >= 3 && !MATCH_STOPWORDS.has(t)),
+    ),
+  ];
+}
+
+/**
+ * Layman-friendly holding resolution. Matches tickers, prefixes ("ather" ->
+ * ATHERENERG, "lcc" -> LCCPROJECT), suffixes, small typos and cached company
+ * names, returning every distinct holding named in the question.
+ */
+function findHoldingsInQuestion(
+  q: string,
+  holdings: PortfolioHolding[],
+  intel?: Map<string, IntelSummary>,
+): PortfolioHolding[] {
+  const tokens = matchTokens(q);
   const compact = q.replace(/[^a-z0-9]+/g, "");
-  let best: { holding: PortfolioHolding; length: number } | null = null;
+  const bestBySymbol = new Map<string, number>();
+
+  const bump = (symbol: string, score: number) => {
+    bestBySymbol.set(symbol, Math.max(bestBySymbol.get(symbol) ?? 0, score));
+  };
+
+  for (const token of tokens) {
+    let best: { symbol: string; score: number } | null = null;
+    for (const h of holdings) {
+      const sym = h.symbol.toLowerCase().replace(/[^a-z0-9&]+/g, "");
+      if (!sym) continue;
+      let score = 0;
+      if (token === sym) score = 120;
+      else if (sym.startsWith(token)) score = 60 + Math.min(token.length, 12);
+      else if (token.length >= 4 && sym.endsWith(token)) score = 45;
+      else if (token.length >= 4 && Math.abs(token.length - sym.length) <= 3) {
+        const distance = editDistance(token, sym);
+        if (distance <= (token.length >= 7 ? 2 : 1)) score = 35;
+      }
+
+      if (score < 80 && intel) {
+        const company = intel
+          .get(h.symbol.toUpperCase())
+          ?.company?.toLowerCase()
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim();
+        if (company) {
+          const words = company.split(/\s+/).filter(Boolean);
+          if (words.includes(token)) score = Math.max(score, 90);
+          else if (words.some((w) => w.startsWith(token) && token.length >= 3)) score = Math.max(score, 50);
+          else if (token.length >= 4 && words.some((w) => editDistance(w, token) <= 1)) score = Math.max(score, 40);
+        }
+      }
+
+      if (score > 0 && (!best || score > best.score)) best = { symbol: h.symbol, score };
+    }
+    if (best) bump(best.symbol, best.score);
+  }
+
   for (const h of holdings) {
     const sym = h.symbol.toLowerCase().replace(/[^a-z0-9&]+/g, "");
-    if (!sym) continue;
-    const token = words.has(sym) || spaced.includes(` ${sym} `);
-    const prefix = sym.length >= 4 && compact.includes(sym);
-    if (!token && !prefix) continue;
-    if (!best || sym.length > best.length) best = { holding: h, length: sym.length };
+    if (sym.length >= 4 && compact.includes(sym)) bump(h.symbol, 110);
   }
-  return best?.holding ?? null;
+
+  return [...bestBySymbol.entries()]
+    .map(([symbol, score]) => ({ holding: holdings.find((h) => h.symbol === symbol) as PortfolioHolding, score }))
+    .filter((x) => Boolean(x.holding))
+    .sort((a, b) => b.score - a.score || b.holding.currentValue - a.holding.currentValue)
+    .map((x) => x.holding);
+}
+
+/** Finds the best single holding named in a free-form question. */
+function findHoldingInQuestion(
+  q: string,
+  holdings: PortfolioHolding[],
+  intel?: Map<string, IntelSummary>,
+): PortfolioHolding | null {
+  return findHoldingsInQuestion(q, holdings, intel)[0] ?? null;
 }
 
 const SECTOR_SYNONYMS: Record<string, string[]> = {
@@ -326,9 +417,18 @@ function signedMoney(n: number): string {
 /** Extracts a named stock/sector target from "exposure to X" style questions. */
 function questionTargetName(q: string): string | null {
   const m = q.match(
-    /\b(?:exposure to|position in|holding in|invested in|how much (?:do i have|have i got|is) in|what (?:percent|percentage) (?:is|of my portfolio is)|weight of)\s+([a-z0-9&.\- ]{2,40})/,
+    /\b(?:exposure to|position in|holding in|invested in|how much (?:do i have|have i got|is) in|what (?:percent|percentage) (?:is|of my portfolio is)|weight of|do i (?:own|hold|have)|am i holding|is)\s+([a-z0-9&.\- ]{2,40})/,
   );
   if (!m) return null;
+  // For the bare "is X" form, only treat it as a presence check when the
+  // question asks whether the stock is in the portfolio.
+  if (/\bis\b/.test(m[0]) && !/\b(in|part of) (my|the) portfolio\b/.test(q)) {
+    const alt = q.match(
+      /\b(?:exposure to|position in|holding in|invested in|how much (?:do i have|have i got|is) in|what (?:percent|percentage) (?:is|of my portfolio is)|weight of|do i (?:own|hold|have)|am i holding)\s+([a-z0-9&.\- ]{2,40})/,
+    );
+    if (!alt) return null;
+    m[1] = alt[1];
+  }
   const target = m[1]
     .replace(/[?.!].*$/, "")
     .replace(/\b(in|of|my|portfolio|holdings?|stock|share|shares|company|the)\b/g, " ")
@@ -379,6 +479,105 @@ function snapshotAnswer(
   };
 }
 
+function comparisonAnswer(
+  question: string,
+  a: PortfolioHolding,
+  b: PortfolioHolding,
+  total: number,
+  intel: Map<string, IntelSummary>,
+  evidence: Evidence[],
+): PortfolioAnswer {
+  const describe = (h: PortfolioHolding) => {
+    const weight = pct((h.currentValue / (total || 1)) * 100);
+    const cost = holdingCost(h);
+    const pnl = holdingPnl(h);
+    const pnlPct = holdingPnlPct(h);
+    const f = intel.get(h.symbol.toUpperCase())?.fundamentals;
+    const fundamentals = [
+      f?.pe ? `P/E ${f.pe}x` : null,
+      f?.roe != null ? `ROE ${f.roe}%` : null,
+      f?.roce != null ? `ROCE ${f.roce}%` : null,
+      f?.debtToEquity != null ? `D/E ${f.debtToEquity}` : null,
+    ].filter(Boolean);
+    return (
+      `${h.symbol} (${h.sector || "Unclassified"}${h.isEtf ? ", ETF" : ""}): ${inr(h.currentValue)}, ${weight}% of portfolio` +
+      (cost !== null && pnl !== null && pnlPct !== null
+        ? `; invested ${inr(cost)}; P&L ${signedMoney(pnl)} (${pct(pnlPct)}%)`
+        : "") +
+      (fundamentals.length > 0 ? `; ${fundamentals.join(", ")}` : "")
+    );
+  };
+
+  const pa = holdingPnl(a);
+  const pb = holdingPnl(b);
+  const ra = holdingPnlPct(a);
+  const rb = holdingPnlPct(b);
+  const fa = intel.get(a.symbol.toUpperCase())?.fundamentals;
+  const fb = intel.get(b.symbol.toUpperCase())?.fundamentals;
+  const diffs: string[] = [];
+  const bigger = a.currentValue >= b.currentValue ? a : b;
+  const smaller = a.currentValue >= b.currentValue ? b : a;
+  if (smaller.currentValue > 0) {
+    const ratio = bigger.currentValue / smaller.currentValue;
+    diffs.push(
+      ratio >= 1.05
+        ? `${bigger.symbol} is about ${ratio.toFixed(1)}x larger by current value`
+        : `${a.symbol} and ${b.symbol} are roughly the same size by current value`,
+    );
+  }
+  if (ra !== null && rb !== null) {
+    const gap = ra - rb;
+    diffs.push(
+      Math.abs(gap) < 0.05
+        ? "their returns on cost are nearly equal"
+        : `${(gap > 0 ? a : b).symbol}'s return on cost is ${pct(Math.abs(gap))} percentage points higher`,
+    );
+  }
+  if (pa !== null && pb !== null && Math.abs(pa - pb) >= 1) {
+    diffs.push(
+      `${(pa > pb ? a : b).symbol} contributes more to portfolio P&L (${inr(Math.max(pa, pb))} vs ${inr(Math.min(pa, pb))})`,
+    );
+  }
+  if ((a.sector || "Unclassified") !== (b.sector || "Unclassified")) {
+    diffs.push(`they are in different sectors (${a.sector || "Unclassified"} vs ${b.sector || "Unclassified"})`);
+  } else {
+    diffs.push(`both are in ${a.sector || "Unclassified"}`);
+  }
+  if (fa?.pe && fb?.pe) diffs.push(`P/E is ${fa.pe}x for ${a.symbol} vs ${fb.pe}x for ${b.symbol}`);
+
+  const citations: PortfolioCitation[] = [];
+  const filingLines: string[] = [];
+  for (const h of [a, b]) {
+    const ev = evidence.find((e) => e.ticker.toUpperCase() === h.symbol.toUpperCase());
+    if (!ev) continue;
+    citations.push({
+      ticker: ev.ticker,
+      pageNumber: ev.pageNumber,
+      quote: ev.quote,
+      sourceUrl: ev.sourceUrl,
+      sourceTitle: ev.sourceTitle,
+      headline: ev.headline,
+      category: ev.category,
+    });
+    const snippet = ev.quote.length > 200 ? `${ev.quote.slice(0, 200)}…` : ev.quote;
+    filingLines.push(
+      `${h.symbol} filing point (${ev.category ?? ev.tone}): “${snippet}” [${h.symbol} · Page ${ev.pageNumber}]`,
+    );
+  }
+
+  return {
+    status: "answered",
+    question,
+    basis: "deterministic",
+    answer:
+      `Comparing ${a.symbol} vs ${b.symbol} from your portfolio (factual comparison, not a buy/sell recommendation): ` +
+      `${describe(a)}. ${describe(b)}. Key differences: ${diffs.join("; ")}. ` +
+      (filingLines.length > 0 ? `${filingLines.join(" ")} ` : "") +
+      `[Portfolio · deterministic]`,
+    citations,
+  };
+}
+
 export function deterministicAnswer(
   question: string,
   holdings: PortfolioHolding[],
@@ -402,9 +601,38 @@ export function deterministicAnswer(
     /\b(management|transcript|earnings call|conference call|filings?|annual report|red herring|prospectus|guidance|guided)\b/.test(q) ||
     /\b(what|how) (did|does|has|have) .* (say|said|guide|guided|discuss|mention|comment)\b/.test(q);
 
+  // Layman-friendly comparison: "ather vs lcc", "compare X and Y",
+  // "which is bigger X or Y", "difference between X and Y".
+  const matchedHoldings = filingIntent ? [] : findHoldingsInQuestion(q, holdings, intel);
+  const comparisonIntent =
+    !filingIntent &&
+    (/\b(vs\.?|versus|v\/s|compare|comparing|comparison|difference between|diff between)\b/.test(q) ||
+      (matchedHoldings.length >= 2 &&
+        (/\bor\b/.test(q) ||
+          /\b(which|better|bigger|larger|smaller|higher|lower|more|less|compare|versus)\b/.test(q))) ||
+      (matchedHoldings.length >= 2 && /\b(exposure|weight|value|worth|profit|loss|return|pnl|p&l)\b/.test(q)));
+  if (comparisonIntent) {
+    if (matchedHoldings.length >= 2) {
+      return comparisonAnswer(question, matchedHoldings[0], matchedHoldings[1], total, intel, evidence);
+    }
+    const known = matchedHoldings.map((h) => h.symbol);
+    const asked = matchTokens(q).filter((t) => !known.some((k) => k.toLowerCase().includes(t)));
+    return {
+      status: "answered",
+      question,
+      basis: "deterministic",
+      answer:
+        `I could not match ${asked.length > 0 ? `"${asked.join(", ")}"` : "both names"} to holdings in your uploaded portfolio. ` +
+        `Your holdings are: ${holdings.map((h) => h.symbol).join(", ") || "none"}. ` +
+        `Use the ticker or its first few letters, for example "${(sorted[0]?.symbol ?? "SYMBOL").slice(0, 5)} vs ${(sorted[1]?.symbol ?? "OTHER").slice(0, 4)}". ` +
+        `[Portfolio · deterministic]`,
+      citations: [],
+    };
+  }
+
   // A named holding: exposure, weight, value, cost or P&L for that position.
-  const named = filingIntent ? null : findHoldingInQuestion(q, holdings);
-  if (named && /\b(exposure|weight|percentage|percent|how much|worth|value|position|holding|invested|profit|loss|pnl|p&l|return|gain)\b/.test(q)) {
+  const named = matchedHoldings[0] ?? null;
+  if (named && /\b(exposure|weight|percentage|percent|how much|worth|value|position|holding|hold|have|own|invested|profit|loss|pnl|p&l|return|gain|in my portfolio)\b/.test(q)) {
     const weight = pct((named.currentValue / (total || 1)) * 100);
     const cost = holdingCost(named);
     const pnl = holdingPnl(named);
@@ -446,9 +674,9 @@ export function deterministicAnswer(
 
   // A named target that is not in the uploaded holdings: say so explicitly
   // instead of silently falling back to a generic summary.
-  if (!namedSector && !filingIntent) {
+  if (!namedSector && !filingIntent && !named) {
     const target = questionTargetName(q);
-    if (target && /\b(exposure|position|holding|weight|percentage|percent|how much|invested)\b/.test(q)) {
+    if (target && /\b(exposure|position|holding|weight|percentage|percent|how much|invested|own|have|holding)\b/.test(q)) {
       return {
         status: "answered",
         question,
@@ -462,8 +690,8 @@ export function deterministicAnswer(
   }
 
   // Best/worst performer and contribution questions.
-  if (/\b(best|worst|biggest|largest|top|highest|lowest|drive|drives|driver|drivers|contribution|contributor|contributors|gainer|loser|gained|lost)\b/.test(q) &&
-      /\b(performer|performance|return|returns|pnl|p&l|profit|loss|gain|gainer|loser|contribution|contribute|drive|drives)\b/.test(q)) {
+  if (/\b(best|worst|biggest|largest|top|highest|lowest|drive|drives|driver|drivers|contribution|contributor|contributors|gainers?|losers?|gained|lost)\b/.test(q) &&
+      /\b(performer|performance|return|returns|pnl|p&l|profit|loss|gain|gainers?|losers?|contribution|contribute|drive|drives)\b/.test(q)) {
     if (byAbs.length === 0) {
       return {
         status: "insufficient",
@@ -546,7 +774,7 @@ export function deterministicAnswer(
   }
 
   // Total value, invested amount, overall P&L and return.
-  const asksValue = /\b(total|overall|current|market|portfolio)\b.*\b(value|worth)\b|\bportfolio worth\b|\bnet worth\b|\bhow much\b.*\bportfolio\b.*\b(worth|value)\b/.test(q);
+  const asksValue = /\b(total|overall|current|market|portfolio)\b.*\b(value|worth)\b|\bportfolio worth\b|\bnet worth\b|\bhow much\b.*\bportfolio\b.*\b(worth|value)\b|\b(my|portfolio)\s+total\b|\b(my|portfolio)\b.*\bworth\b/.test(q);
   const asksInvested = /\b(invested|investment amount|amount invested|cost basis|capital deployed|how much (have i|did i) (invest|put))\b/.test(q);
   const asksPnl = /\b(profit|loss|p&l|pnl|gains?|returns?|performance)\b/.test(q) || /\bam i (in )?(profit|loss)\b/.test(q) || /\bhow (much|is my).*(made|lost|gain|profit)\b/.test(q);
   if (asksValue || asksInvested || asksPnl) {

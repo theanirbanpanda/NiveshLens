@@ -57,6 +57,44 @@ for (const [name, answer, needles] of answered) {
   check(`answered · ${name}`, needles.every((n) => answer.includes(n)), answer.slice(0, 110));
 }
 
+// 1b. Layman stock comparison: partial names, "vs", "compare", "which is bigger".
+const compareHoldings: PortfolioHolding[] = [
+  { symbol: "ATHERENERG", sector: "AUTOMOBILE", currentValue: 96_835, investedValue: 68_495, pnl: 28_340, isEtf: false },
+  { symbol: "LCCPROJECT", sector: "ENGINEERING & CAPITAL GOODS", currentValue: 12_021, investedValue: 14_000, pnl: -1_979, isEtf: false },
+];
+const compareQuestions = [
+  "ather vs lcc",
+  "ather v/s lcc",
+  "compare ather and lcc",
+  "difference between ather and lcc",
+  "which is bigger ather or lcc",
+];
+for (const q of compareQuestions) {
+  const a = deterministicAnswer(q, compareHoldings, new Map(), [], []);
+  const text = a?.answer ?? "";
+  check(
+    `layman comparison · ${q}`,
+    a?.status === "answered" &&
+      text.includes("Comparing ATHERENERG vs LCCPROJECT") &&
+      text.includes("not a buy/sell recommendation") &&
+      text.includes("8.1x larger") &&
+      text.includes("55.51 percentage points higher") &&
+      text.includes("different sectors"),
+    text.slice(0, 110),
+  );
+}
+const partialOwn = ask("do i own rel")?.answer ?? "";
+const notOwned = ask("do i own infosys")?.answer ?? "";
+const unknownCompare = deterministicAnswer("hello vs world", compareHoldings, new Map(), [], [])?.answer ?? "";
+check(
+  "layman phrasing · own/partial/unknown compare",
+  partialOwn.includes("RELIANCE is 50%") &&
+    notOwned.includes("INFOSYS") &&
+    notOwned.includes("0%") &&
+    unknownCompare.includes("Your holdings are: ATHERENERG, LCCPROJECT"),
+  `${partialOwn.slice(0, 40)} | ${unknownCompare.slice(0, 60)}`,
+);
+
 // 2. Filing questions remain on the retrieval/model path (no arithmetic guess).
 check(
   "filing question stays on retrieval path",
@@ -66,6 +104,8 @@ check(
 
 // 3. Guardrail: neutral questions are not escalated, advice is still blocked.
 const notEscalated = [
+  "ather vs lcc",
+  "which is bigger ather or lcc",
   "Summarise my portfolio",
   "What is my total portfolio value?",
   "What is my overall profit?",
